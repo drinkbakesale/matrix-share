@@ -230,5 +230,8 @@ if (( ${#FIXUPS[@]} )); then
   for f in "${FIXUPS[@]}"; do echo "  - $f"; done
 fi
 echo ""
+echo -e "  ${BOLD}Chrome link (optional, one extra step):${NC} run  ${BOLD}matrix browser-setup${NC}  then, in Chrome, open chrome://extensions,"
+echo -e "  switch on Developer mode, click Load unpacked and choose  ${BOLD}$REPO_DIR/browser/matrix-focus${NC}"
+echo ""
 echo -e "  ${DIM}Terminal shortcuts: matrix doctor | matrix phone | matrix browser-setup | matrix pair | matrix help${NC}"
 echo -e "  ${DIM}New terminal windows pick up the matrix command; or run: source $SHELL_RC${NC}"

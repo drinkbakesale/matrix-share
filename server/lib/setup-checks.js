@@ -192,7 +192,7 @@ async function collect({
     message: chromeInstalled ? 'Chrome found.' : 'Chrome is only needed for the browser link. Install it from google.com/chrome.',
     action: chromeInstalled ? null : { kind: 'link', label: 'Get Chrome', url: 'https://www.google.com/chrome/' } });
   add({ id: 'browser.connected', group: 'browser', label: 'Chrome is linked to Matrix', state: connected ? 'ok' : 'todo', required: false,
-    message: connected ? 'Chrome is linked: choosing a session brings its window forward.' : 'Optional. Run the command, then load the extension folder it shows in chrome://extensions (Developer mode, Load unpacked).',
+    message: connected ? 'Chrome is linked: choosing a session brings its window forward.' : 'Optional, one extra step. Run the command. Then in Chrome open chrome://extensions, switch on Developer mode, click Load unpacked, and choose the folder browser/matrix-focus inside the Matrix folder (the command prints its full path).',
     action: connected ? null : cmd('Copy command', `${matrixBin} browser-setup`) });
 
   // ── Build controller (optional) ──
