@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=auto">
+<title>Set up Matrix</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="setup.css?v=1">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Set up Matrix</h1>
+    <p id="progress" role="status">Checking…</p>
+    <div class="bar" aria-hidden="true"><div id="bar-fill"></div></div>
+    <div class="top-actions">
+      <button id="recheck" type="button" class="primary">Re-run checks</button>
+      <a href="/desktop.html" id="back" class="link">Open Matrix</a>
+    </div>
+    <p id="next" class="next" hidden></p>
+  </header>
+
+  <section id="this-device" aria-labelledby="dev-h" hidden>
+    <h2 id="dev-h">This device</h2>
+    <ul id="dev-list" class="rows"></ul>
+    <p id="dev-msg" class="msg" role="status"></p>
+    <button id="enable" type="button" class="primary">Enable notifications</button>
+  </section>
+
+  <div id="groups"></div>
+  <p id="err" class="err" role="alert"></p>
+</main>
+<script src="setup.js?v=1"></script>
+</body>
+</html>

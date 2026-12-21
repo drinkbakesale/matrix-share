@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// textapps-setup — turns the tablet's Messages and Web apps on or off on this Mac.
+//   textapps-setup enable [--no-messages] [--no-web] [--db PATH]
+//   textapps-setup disable
+//   textapps-setup status
+// It only writes <MATRIX_HOME>/textapps/config.json. It reads no message, sends
+// nothing and grants no permission: macOS asks you for those (see docs/TEXT_APPS.md).
+// Restart Matrix afterwards, then run scripts/textapps-preflight.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const HOME = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const DIR = path.join(HOME, 'textapps');
+const FILE = path.join(DIR, 'config.json');
+const args = process.argv.slice(2);
+const cmd = args[0];
+const has = (f) => args.includes(`--${f}`);
+const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
+const die = (msg, code = 1) => { console.error(`textapps-setup: ${msg}`); process.exit(code); };
+
+function write(config) {
+  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
+  const tmp = `${FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 1) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, FILE);
+}
+
+if (cmd === 'enable') {
+  const config = { messages: { enabled: !has('no-messages') }, web: { enabled: !has('no-web') } };
+  const db = opt('db');
+  if (db !== undefined) {
+    if (!db || !path.isAbsolute(db)) die('--db needs the absolute path of a Messages database', 2);
+    config.messages.db_path = db;
+  }
+  write(config);
+  console.log(`Written: ${FILE}`);
+  console.log(`  Messages: ${config.messages.enabled ? 'on' : 'off'}    Web: ${config.web.enabled ? 'on' : 'off'}`);
+  console.log('Next:');
+  console.log('  1. Restart Matrix:  launchctl kickstart -k gui/$UID/com.claude-remote.app   (or: matrix-app stop && matrix-app start)');
+  console.log('  2. Check it:        scripts/textapps-preflight');
+  console.log('     The first check will say which privacy permissions macOS still needs from you, and for which program.');
+} else if (cmd === 'disable') {
+  write({ messages: { enabled: false }, web: { enabled: false } });
+  console.log(`Written: ${FILE} (Messages and Web are off). Restart Matrix for it to take effect.`);
+} else if (cmd === 'status') {
+  let text;
+  try { text = fs.readFileSync(FILE, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') { console.log(`Not set up: ${FILE} does not exist. The tablet apps answer "not set up" until textapps-setup enable is run.`); process.exit(3); }
+    die(`cannot read ${FILE}: ${err.message}`);
+  }
+  let c;
+  try { c = JSON.parse(text); } catch (err) { die(`${FILE} is not valid JSON (${err.message}); the tablet apps are refused until it is fixed`); }
+  console.log(`${FILE}`);
+  console.log(`  Messages: ${c.messages && c.messages.enabled === true ? 'on' : 'off'}${c.messages && c.messages.db_path ? ` (database ${c.messages.db_path})` : ''}`);
+  console.log(`  Web:      ${c.web && c.web.enabled === true ? 'on' : 'off'}`);
+} else {
+  die('usage: textapps-setup <enable [--no-messages] [--no-web] [--db PATH] | disable | status>', 2);
+}

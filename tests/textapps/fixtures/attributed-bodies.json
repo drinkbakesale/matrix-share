@@ -1,0 +1,30 @@
+{
+  "bodies" : [
+    {
+      "base64" : "BAtzdHJlYW10eXBlZIHoA4QBQISEhBJOU0F0dHJpYnV0ZWRTdHJpbmcAhIQITlNPYmplY3QAhZKEhIQITlNTdHJpbmcBlIQBKyhBdHRyaWJ1dGVkIG9ubHk6IHNlZSB5b3UgYXQgNiDigJQg5L2g5aW9hoQCaUkBIpKEhIQMTlNEaWN0aW9uYXJ5AJSEAWkAhoY=",
+      "bytes" : 146,
+      "mutable" : false,
+      "text" : "Attributed only: see you at 6 — 你好"
+    },
+    {
+      "base64" : "BAtzdHJlYW10eXBlZIHoA4QBQISEhBlOU011dGFibGVBdHRyaWJ1dGVkU3RyaW5nAISEEk5TQXR0cmlidXRlZFN0cmluZwCEhAhOU09iamVjdACFkoSEhA9OU011dGFibGVTdHJpbmcBhIQITlNTdHJpbmcBlYQBKzhNdXRhYmxlIGJvZHkgd2l0aCAicXVvdGVzIiwgYQpuZXcgbGluZSBhbmQgYSBiYWNrc2xhc2ggXIaEAmlJATiShISEDE5TRGljdGlvbmFyeQCVhAFpAIaG",
+      "bytes" : 210,
+      "mutable" : true,
+      "text" : "Mutable body with \"quotes\", a\nnew line and a backslash \\"
+    },
+    {
+      "base64" : "BAtzdHJlYW10eXBlZIHoA4QBQISEhBJOU0F0dHJpYnV0ZWRTdHJpbmcAhIQITlNPYmplY3QAhZKEhIQITlNTdHJpbmcBlIQBK4HQAkEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIEEgbG9uZyBhdHRyaWJ1dGVkIGJvZHkuIIaEAmlJAYHQApKEhIQMTlNEaWN0aW9uYXJ5AJSEAWkAhoY=",
+      "bytes" : 830,
+      "mutable" : false,
+      "text" : "A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. A long attributed body. "
+    },
+    {
+      "base64" : "BAtzdHJlYW10eXBlZIHoA4QBQISEhBlOU011dGFibGVBdHRyaWJ1dGVkU3RyaW5nAISEEk5TQXR0cmlidXRlZFN0cmluZwCEhAhOU09iamVjdACFkoSEhA9OU011dGFibGVTdHJpbmcBhIQITlNTdHJpbmcBlYQBKxDvv7wgbG9vayBhdCB0aGlzhoQCaUkBDpKEhIQMTlNEaWN0aW9uYXJ5AJWEAWkAhoY=",
+      "bytes" : 170,
+      "mutable" : true,
+      "text" : "￼ look at this"
+    }
+  ],
+  "generator" : "tests\/textapps\/fixtures\/make-attributed-bodies.swift (Foundation NSArchiver.archivedData)",
+  "macos" : "15.5.0"
+}

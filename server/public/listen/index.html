@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Hey Type">
+<meta name="theme-color" content="#111111">
+<title>Hey Type</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="../icon-192.png">
+<link rel="stylesheet" href="listen.css">
+</head>
+<body>
+<section id="pairing" hidden>
+  <h1>Hey Type</h1>
+  <p>Pair this phone once. On the Mac run <code>scripts/matrix-eink pair-code</code> and type the code here. It works once and expires in 10 minutes.</p>
+  <form id="pair-form">
+    <input id="pair-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Pairing code" aria-label="Pairing code">
+    <button type="submit">Pair</button>
+  </form>
+  <p id="pair-error" class="error" role="alert"></p>
+</section>
+
+<main id="app" hidden>
+  <p id="state" class="state off" role="status" aria-live="polite">Not listening</p>
+  <div id="meter" aria-hidden="true"><div id="meter-level"></div><div id="meter-threshold"></div></div>
+  <p id="result" aria-live="polite"></p>
+  <div class="row">
+    <button id="start" type="button">Start listening</button>
+    <button id="stop" type="button" hidden>Stop</button>
+  </div>
+  <p class="how">Just talk. What you say is added to the box selected on the reMarkable. Nothing is sent.</p>
+  <p id="awake" class="muted"></p>
+  <p class="muted">Leave this screen open on the charger. The iPhone stops the microphone when the screen locks, so set <strong>Settings → Display &amp; Brightness → Auto-Lock → Never</strong>.</p>
+  <p class="muted"><button id="unpair" type="button" class="link">Unpair this phone</button></p>
+</main>
+<script src="../hold-to-talk.js"></script>
+<script src="listen.js"></script>
+</body>
+</html>

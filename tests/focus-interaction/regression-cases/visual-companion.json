@@ -1,0 +1,67 @@
+[
+  {
+    "id": "Companion::window",
+    "requirement": "R1",
+    "expected": "Exactly one named window follows click and keyboard selection. A/B/A delayed catalog, launch and event work never displays or acknowledges B under A. Source/origin/nonce/sequence forgeries are refused; popup blocking and manual reopen recover."
+  },
+  {
+    "id": "Companion::session_tabs",
+    "requirement": "R2",
+    "expected": "A and B in one project see their own supported files/runtimes; C in another project is empty. Scanned-only files and unowned URL hints are not automatic tabs. Explicit shared opens are session-local; project lastViewed cannot inject B into A. Two sessions writing identical bytes both associate; an unproven new revision removes those associations. Client-supplied association fields receive 422."
+  },
+  {
+    "id": "Companion::tab_actions",
+    "requirement": "R3",
+    "expected": "Close never deletes an output; reopen works after all tabs close; closed/selected state survives helper restart and A/B/A. Session and project pins retain their scope and unavailable pins show errors. Stale mutation revisions refetch without overwriting. Forget suppresses unchanged rescan and clears references. New arrivals do not steal focus; failed/blocked/polled outputs never count as rendered views."
+  },
+  {
+    "id": "Companion::capture",
+    "requirement": "R4",
+    "expected": "Install twice leaves exactly one dispatcher and unrelated settings/hooks unchanged. Supported successful writes arrive at their exact session within 10 seconds; failed tools, PreToolUse, stale incarnation and unmapped socket do not produce associations. Offline spool recovers safely. Status distinguishes installed from observed, reports pairing, and explains cached settings reload. Uninstall removes only this hook."
+  },
+  {
+    "id": "Companion::runtime_remote",
+    "requirement": "R5",
+    "expected": "Real helper and Matrix processes relay path/query, CSS/images/JS, API request body/status, app cookies, same-upstream redirect, SSE and WebSocket echo through the instrumented endpoint. Browser contacts only helper output origins for app traffic; no direct Studio app-port access or Studio-side browser opening. Stopping helper stops preview access while app remains running."
+  },
+  {
+    "id": "Companion::files",
+    "requirement": "R6",
+    "expected": "HTML and relative assets render actual fixture bytes; inline PDF viewer supports a 206 bytes 0-9 range with exactly 10 bytes; raster images decode and offer full-size; active SVG is isolated. Changed/deleted file revisions cannot serve stale pending launches. A deployed external link is labelled and external/blocked/unknown outcomes do not claim successful rendering."
+  },
+  {
+    "id": "Companion::hostile_content",
+    "requirement": "R7",
+    "expected": "Hostile HTML/SVG and title fixtures cannot read or mutate shell/control APIs, steal credentials, cross output origins, forge valid selection or navigate the top-level control surface. Exact Host/Origin/cookie/header guards reject forged requests while valid local controls work; body limits are enforced. Tokens stay outside browser-visible content."
+  },
+  {
+    "id": "Companion::transport_authority",
+    "requirement": "R8",
+    "expected": "Valid scoped launch/stream baselines work. Missing/producer-only/expired/revoked/out-of-project credentials, wrong or dead incarnation, changed file revision, runtime PID/birth or port reuse, target override fields, traversal/symlink/hidden/secret paths and redirect pivots are refused. Active streaming authority is rechecked and terminated when invalid. No upstream credential or authority-header leakage."
+  },
+  {
+    "id": "Companion::recovery",
+    "requirement": "R9",
+    "expected": "Offline, missing, runtime-down, degraded and expired-pairing cases are distinct from healthy empty; identity and relevant retry/repair remain visible. Corruption returns typed 503 without changing corrupt bytes. Rename retains state; recreation receives a different incarnation, inherits no private tabs/pins, and cannot use old grants."
+  },
+  {
+    "id": "Companion::isolated_trial",
+    "requirement": "R10",
+    "expected": "Execute the documented vc-trial commands with substituted temporary values. Two simultaneous instances capture only their own evidence; production-home/settings/mapping sentinels remain byte-identical. Helper restart needs no re-pairing; status hides token. Tailnet endpoints pass pure policy checks, arbitrary LAN/public/metadata endpoints fail, loopback needs explicit flag. Teardown and Studio/laptop instructions are complete."
+  },
+  {
+    "id": "Companion::compatibility",
+    "requirement": "R11",
+    "expected": "Independently authored schema-v1 state loads with IDs/pins/lastViewed/tombstones intact. Only strong current-revision creator evidence seeds unpinned session associations; weak/stale evidence remains inventory only. Restart is durable; migration if used preserves exact backup bytes. Corruption/interrupted writes preserve previous data. Every enumerated node:test, registry and local spike regression passes with no skips, and excluded launch/typing/RM2 paths remain unchanged."
+  },
+  {
+    "id": "Companion::ui",
+    "requirement": "R12",
+    "expected": "Real Chromium screenshots cover loading/populated/empty/offline/degraded at both tested sizes. Exactly one selected tab, accessible labels, escaped/truncated long titles, visible keyboard focus and keyboard overflow/close/reopen work. Header stays visible, strip and panel do not overlap, content height is at least 45% of viewport and preview fills at least 90% width/70% height of content. Controls stay on-screen; new-session placement is unchanged."
+  },
+  {
+    "id": "Companion::coverage",
+    "requirement": "R13",
+    "expected": "Report exactly 8 positive fixtures, 9 expected associations, 8 negative episodes and 4 audited incarnations. Detect all 8/8 fixtures and 9/9 associations, zero wrong-session/unknown/negative automatic tabs, no recreation inheritance; every timed supported hook write <=10 seconds. Include session_tabs/capture/runtime_remote observations and separate scanned-only inventory and unsupported gaps. Do not represent runtime zero as measured latency or claim human-labelled/field precision or recall."
+  }
+]

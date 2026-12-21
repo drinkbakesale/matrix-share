@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+[[ -z "${MATRIX_PORT:-}" && -f "${MATRIX_HOME:-$HOME/.matrix}/env" ]] && . "${MATRIX_HOME:-$HOME/.matrix}/env" && export MATRIX_PORT
+# Called by Claude Code hooks — sends in-app toast + web push notification
+#
+#   matrix-notify ["message"]                                  legacy form: a generic alert, no associated tab or file
+#   matrix-notify "message" --browser-ref <r_…> [--conversation <id>]   the alert is about this controlled browser tab
+#   matrix-notify "message" --document <o_…>                            the alert is about this registered file/output
+#   matrix-notify --list-targets                               print the ids this session may name (JSON)
+#
+# The association is explicit: only a caller that knows what the user must inspect can name it, and generic hook text
+# never produces one. Matrix re-validates it against this exact session (docs/visual-companion.md, "Alert focus").
+# A Notification hook may also pass {"matrixTarget": {…}} on stdin; anything else on stdin is ignored.
+PROJECT=$(basename "$PWD")
+MSG_ARG=""; MSG_SET=""; BROWSER_REF=""; DOC_ID=""; CONV_ID=""; LIST_TARGETS=""
+usage() { echo "usage: matrix-notify [message] [--browser-ref ID [--conversation ID] | --document ID] | --list-targets" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --browser-ref) [ $# -ge 2 ] || usage; BROWSER_REF="$2"; shift 2 ;;
+    --document) [ $# -ge 2 ] || usage; DOC_ID="$2"; shift 2 ;;
+    --conversation) [ $# -ge 2 ] || usage; CONV_ID="$2"; shift 2 ;;
+    --list-targets) LIST_TARGETS=1; shift ;;
+    --) shift; if [ -z "$MSG_SET" ] && [ $# -gt 0 ]; then MSG_ARG="$1"; MSG_SET=1; shift; fi ;;
+    *) if [ -z "$MSG_SET" ]; then MSG_ARG="$1"; MSG_SET=1; fi; shift ;;
+  esac
+done
+if [ -n "$BROWSER_REF" ] && [ -n "$DOC_ID" ]; then echo "matrix-notify: name a browser tab or a document, not both" >&2; exit 2; fi
+if [ -n "$BROWSER_REF" ] && ! [[ "$BROWSER_REF" =~ ^[rx]_[0-9a-f]{24}$ ]]; then echo "matrix-notify: --browser-ref must look like r_<24 hex> (see --list-targets)" >&2; exit 2; fi
+if [ -n "$DOC_ID" ] && ! [[ "$DOC_ID" =~ ^o_[0-9a-f]{24}$ ]]; then echo "matrix-notify: --document must look like o_<24 hex> (see --list-targets)" >&2; exit 2; fi
+if [ -n "$CONV_ID" ] && { [ -z "$BROWSER_REF" ] || ! [[ "$CONV_ID" =~ ^[A-Za-z0-9._:-]{1,128}$ ]]; }; then echo "matrix-notify: --conversation goes with --browser-ref and must be a conversation id" >&2; exit 2; fi
+MSG="${MSG_ARG:-Claude needs input in $PROJECT}"
+
+SESSION=""
+TMUX_SESSION=""
+
+# Priority 1: tmux @matrix_project variable (set by matrix-project-tag.js hook)
+if [ -n "$TMUX_PANE" ]; then
+  TMUX_SESSION=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null)
+  SESSION=$(tmux show-option -t "$TMUX_SESSION" -v @matrix_project 2>/dev/null || true)
+fi
+
+# Priority 2: match $PWD against projects.conf (longest path wins).
+# Only the configured path itself or a slash-delimited descendant of it counts: a bare
+# prefix test makes a sibling directory (…/app-old) answer to another project (…/app),
+# which then routes the alert to that project's terminal. Paths are expanded by
+# substitution, never by eval, so a config value cannot execute anything.
+if [ -z "$SESSION" ]; then
+  BEST_LEN=0
+  CWD="${PWD%/}"
+  while IFS='|' read -r name spath _; do
+    [ -n "$name" ] && [ -n "$spath" ] || continue
+    expanded="$spath"
+    case "$expanded" in
+      '~') expanded="$HOME" ;;
+      '~/'*) expanded="$HOME/${expanded#\~/}" ;;
+    esac
+    expanded="${expanded//\$\{HOME\}/$HOME}"
+    expanded="${expanded//\$HOME/$HOME}"
+    expanded="${expanded%/}"
+    [ -n "$expanded" ] || continue
+    if [ "$CWD" = "$expanded" ] || [ "${CWD#"$expanded"/}" != "$CWD" ]; then
+      len=${#expanded}
+      if (( len > BEST_LEN )); then
+        BEST_LEN=$len
+        SESSION="$name"
+      fi
+    fi
+  done < <(grep -v '^\s*#' "${MATRIX_HOME:-$HOME/.matrix}/projects.conf" 2>/dev/null | grep -v '^\s*$')
+fi
+
+# Priority 3: tmux session name itself
+if [ -z "$SESSION" ] && [ -n "$TMUX_SESSION" ]; then
+  SESSION="$TMUX_SESSION"
+fi
+
+# Priority 4: folder name
+SESSION="${SESSION:-$PROJECT}"
+
+# Suppress notifications from the actual matrix control session (home directory).
+# Only when @matrix_project explicitly says "matrix" AND tmux session is "matrix" —
+# don't suppress numbered sessions that happen to have PWD=~.
+if [[ "$SESSION" == "matrix" && "$TMUX_SESSION" == "matrix" ]]; then
+  exit 0
+fi
+
+json_escape() {
+  local s="$1"
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  s=${s//$'\r'/}
+  printf '%s' "$s"
+}
+
+urlencode() { local i c out=""; for ((i=0; i<${#1}; i++)); do c="${1:i:1}"; case "$c" in [A-Za-z0-9._~-]) out+="$c" ;; *) out+=$(printf '%%%02X' "'$c") ;; esac; done; printf '%s' "$out"; }
+if [ -n "$LIST_TARGETS" ]; then
+  curl -s "http://localhost:${MATRIX_PORT:-7778}/api/alert-targets?tmuxSession=$(urlencode "$TMUX_SESSION")&session=$(urlencode "$SESSION")"
+  echo
+  exit 0
+fi
+
+# The explicit association, if the caller named one: flags first, otherwise the hook's own stdin JSON.
+TARGET_JSON=""
+if [ -n "$BROWSER_REF" ]; then
+  TARGET_JSON=",\"target\":{\"kind\":\"browser\",\"referenceId\":\"$BROWSER_REF\""
+  [ -n "$CONV_ID" ] && TARGET_JSON="$TARGET_JSON,\"conversationId\":\"$CONV_ID\""
+  TARGET_JSON="$TARGET_JSON}"
+elif [ -n "$DOC_ID" ]; then
+  TARGET_JSON=",\"target\":{\"kind\":\"document\",\"outputId\":\"$DOC_ID\"}"
+elif [ ! -t 0 ]; then
+  HOOK_IN=""
+  IFS= read -r -t 1 -d '' HOOK_IN 2>/dev/null || true
+  # Forwarded verbatim and bounded; the server reads only a structured matrixTarget from it.
+  if [ -n "$HOOK_IN" ] && [ ${#HOOK_IN} -le 8192 ] && [[ "$HOOK_IN" == *matrixTarget* ]]; then
+    TARGET_JSON=",\"hookInput\":\"$(json_escape "$HOOK_IN")\""
+  fi
+fi
+
+# Post to server — handles SSE toast + web push. tmuxSession lets the server route the
+# notification to this exact terminal instead of guessing from the project label.
+curl -s -X POST "http://localhost:${MATRIX_PORT:-7778}/api/notify" \
+  -H 'Content-Type: application/json' \
+  -d "{\"message\":\"$(json_escape "$MSG")\",\"project\":\"$(json_escape "$SESSION")\",\"session\":\"$(json_escape "$SESSION")\",\"tmuxSession\":\"$(json_escape "$TMUX_SESSION")\"$TARGET_JSON}" \
+  >/dev/null 2>&1

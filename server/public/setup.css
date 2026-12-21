@@ -1,0 +1,25 @@
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#050807;color:#d6f5dc;font:16px/1.5 -apple-system,system-ui,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:1.25rem 1rem 4rem}
+h1{font-size:1.5rem;margin:.25rem 0}h2{font-size:1.05rem;margin:1.75rem 0 .5rem;color:#9bd8ac}
+.bar{height:8px;background:#12201a;border-radius:4px;overflow:hidden;margin:.5rem 0 1rem}
+#bar-fill{height:100%;width:0;background:#2fbf71;transition:width .3s}
+.top-actions{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+button{font:inherit;padding:.6rem .9rem;border-radius:8px;border:1px solid #2b5a3c;background:#0a0f0a;color:#d6f5dc;cursor:pointer;min-height:44px}
+button.primary{background:#1f7a45;border-color:#1f7a45;color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.link{color:#8fd3a3}
+.next{background:#10261a;border:1px solid #2b5a3c;border-radius:10px;padding:.75rem 1rem;margin-top:1rem}
+.rows{list-style:none;margin:0;padding:0}
+.row{border:1px solid #1d3a29;border-radius:10px;padding:.75rem .9rem;margin:.5rem 0;background:#08100c}
+.row.ok{border-color:#1f5a38}.row.todo{border-color:#8a6d1f}.row.focus{outline:2px solid #e0b43a}
+.row .head{display:flex;gap:.6rem;align-items:baseline}
+.badge{font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;white-space:nowrap}
+.ok .badge{background:#1f7a45;color:#fff}.todo .badge{background:#8a6d1f;color:#fff}.optional .badge{background:#2a3a33;color:#cfe}
+.label{font-weight:600}.msg{margin:.35rem 0 0;color:#b9d9c2}
+.cmd{display:flex;gap:.5rem;margin-top:.6rem;align-items:stretch}
+.cmd code{flex:1;min-width:0;background:#12201a;border-radius:6px;padding:.5rem .6rem;font:13px/1.4 ui-monospace,Menlo,monospace;overflow-x:auto;white-space:pre;user-select:all}
+.copied{color:#8fe3a8;margin:.35rem 0 0;font-size:.9rem}
+.err{color:#ffb4a8;min-height:1.5em}
+.steps{margin:.5rem 0 0;padding:.6rem .8rem;background:#12201a;border-radius:6px}

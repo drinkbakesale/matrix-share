@@ -1,0 +1,559 @@
+#!/usr/bin/env node
+// rm2-control-install — installs, checks, updates, rolls back or removes the
+// macOS laptop helper that moves pointer and keyboard control onto the
+// reMarkable 2's Matrix apps. See docs/RM2_INPUT.md for the whole procedure,
+// including the two TCC grants the installed app bundle needs.
+//
+//   rm2-control-install install  --relay <https url> --relay-cert <pem file>
+//                                [--relay-pin <sha256> | --relay-pin-file <file>]
+//                                [--relay-name <name>]
+//                                [--device <device-token-id>] [--pair-token-file <file>]
+//                                [--edge right|left|top|bottom] [--display main|<id>]
+//                                [--escape ctrl-alt-escape] [--prefix <root>] [--binary <path>]
+//
+// --relay-cert is the Mac Studio's own e-ink TLS certificate, which this
+// helper pins: Matrix generates it locally (scripts/matrix-eink setup-tls),
+// so no public authority vouches for it and the system trust store refuses it.
+// --relay-pin is the same output's "pin_sha256" and is checked against the
+// certificate. Both are kept by "update" unless it is given new ones.
+//   rm2-control-install status   [--prefix <root>] [--json]
+//   rm2-control-install update   [--prefix <root>] [same options as install, all optional]
+//   rm2-control-install rollback [--prefix <root>]
+//   rm2-control-install remove   [--prefix <root>]
+//
+// The helper talks to the Mac Studio's Matrix over the tailnet — never to the
+// tablet — so --relay is the Studio's Matrix URL.
+//
+// Environment:
+//   RM2_CONTROL_FAIL_STAGE=app   make the next update fail while replacing the
+//                                app bundle, to exercise the rollback.
+
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+
+const APP_NAME = 'RM2 Control.app';
+const BUNDLE_ID = 'com.matrix.rm2control';
+const EXECUTABLE = 'rm2-control';
+const SUPPORT_DIR = 'rm2control';              // deliberately not "RM2 Control": removal must
+                                               // leave nothing of the helper behind
+const DEFAULT_EDGE = 'right';
+const DEFAULT_DISPLAY = 'main';
+const DEFAULT_ESCAPE = 'ctrl-alt-escape';
+const EDGES = ['right', 'left', 'top', 'bottom'];
+
+const repoRoot = path.resolve(__dirname, '..');
+
+function die(message, code = 2) {
+  process.stderr.write(`rm2-control-install: ${message}\n`);
+  process.exit(code);
+}
+
+function say(message) {
+  process.stdout.write(`${message}\n`);
+}
+
+// ---------------------------------------------------------------------------
+// options
+// ---------------------------------------------------------------------------
+
+const BOOLEAN = new Set(['json', 'quiet', 'help']);
+
+function parseArgs(argv) {
+  const out = { _: [], flags: {} };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { out._.push(a); continue; }
+    const name = a.slice(2);
+    if (name.includes('=')) {
+      const at = name.indexOf('=');
+      out.flags[name.slice(0, at)] = name.slice(at + 1);
+    } else if (BOOLEAN.has(name)) {
+      out.flags[name] = true;
+    } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      out.flags[name] = argv[i + 1];
+      i += 1;
+    } else {
+      out.flags[name] = true;
+    }
+  }
+  return out;
+}
+
+function layout(prefix) {
+  const root = prefix ? path.resolve(prefix) : os.homedir();
+  const app = path.join(root, 'Applications', APP_NAME);
+  const support = path.join(root, 'Library', 'Application Support', SUPPORT_DIR);
+  return {
+    root,
+    app,
+    binary: path.join(app, 'Contents', 'MacOS', EXECUTABLE),
+    plist: path.join(app, 'Contents', 'Info.plist'),
+    support,
+    config: path.join(support, 'config.json'),
+    state: path.join(support, 'state'),
+    record: path.join(support, 'installed.json'),
+    backupDir: path.join(support, 'backup'),
+    backup: path.join(support, 'backup', 'previous-helper.bin'),
+    backupConfig: path.join(support, 'backup', 'previous-config.json'),
+  };
+}
+
+function shippedVersion() {
+  try {
+    return fs.readFileSync(path.join(repoRoot, 'macos', 'rm2-control', 'VERSION'), 'utf8').trim();
+  } catch (err) {
+    return '0.0.0';
+  }
+}
+
+function readJSON(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    return null;
+  }
+}
+
+function writePrivateJSON(file, obj) {
+  // The input capability lives in this file, so it is written through a
+  // private temporary file and never widened.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 1)}\n`, { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+  fs.chmodSync(file, 0o600);
+}
+
+function sha256(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+// ---------------------------------------------------------------------------
+// building and the app bundle
+// ---------------------------------------------------------------------------
+
+function buildHelper(explicit) {
+  if (explicit) {
+    if (!fs.existsSync(explicit)) die(`--binary ${explicit} does not exist`);
+    return path.resolve(explicit);
+  }
+  const script = path.join(repoRoot, 'scripts', 'rm2-control-build');
+  let stdout;
+  try {
+    stdout = execFileSync(script, ['host'], { encoding: 'utf8' });
+  } catch (err) {
+    const detail = (err.stderr || err.message || '').toString().trim().split('\n').slice(-6).join('\n');
+    die(`scripts/rm2-control-build host failed:\n${detail}`, 3);
+  }
+  const lines = stdout.trim().split('\n').filter(Boolean);
+  const built = lines[lines.length - 1];
+  if (!built || !fs.existsSync(built)) {
+    die(`scripts/rm2-control-build printed ${built || '(nothing)'}, which is not a built helper`, 3);
+  }
+  return built;
+}
+
+function infoPlist(version) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>RM2 Control</string>
+  <key>CFBundleDisplayName</key><string>RM2 Control</string>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+  <key>CFBundleExecutable</key><string>${EXECUTABLE}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>RM2 Control does not send Apple events.</string>
+</dict>
+</plist>
+`;
+}
+
+function installBundle(paths, builtBinary, version) {
+  fs.mkdirSync(path.dirname(paths.binary), { recursive: true });
+  const tmp = `${paths.binary}.${process.pid}.tmp`;
+  fs.copyFileSync(builtBinary, tmp);
+  fs.chmodSync(tmp, 0o755);
+  fs.renameSync(tmp, paths.binary);
+  fs.writeFileSync(paths.plist, infoPlist(version));
+}
+
+// ---------------------------------------------------------------------------
+// configuration
+// ---------------------------------------------------------------------------
+
+function normaliseEdge(value, fallback) {
+  if (value === undefined) return fallback;
+  if (!EDGES.includes(value)) {
+    die(`--edge ${value} is not one of ${EDGES.join(', ')}`);
+  }
+  return value;
+}
+
+function normaliseDisplay(value, fallback) {
+  if (value === undefined) return fallback;
+  if (value === 'main') return 'main';
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) {
+    die(`--display ${value} must be "main" or a positive display id`);
+  }
+  return n;
+}
+
+function normaliseEscape(value, fallback) {
+  if (value === undefined) return fallback;
+  const parts = String(value).toLowerCase().split('-');
+  const key = parts.pop();
+  const mods = new Set(['ctrl', 'control', 'alt', 'opt', 'option', 'cmd', 'command', 'shift', 'fn']);
+  if (parts.length === 0 || !parts.every((p) => mods.has(p)) || !key) {
+    die(`--escape ${value} must be modifiers and a key, e.g. ${DEFAULT_ESCAPE}`);
+  }
+  return `${parts.join('-')}-${key}`;
+}
+
+function readPairToken(file, existing) {
+  if (file === undefined) return existing;
+  if (!fs.existsSync(file)) die(`--pair-token-file ${file} does not exist`);
+  const token = fs.readFileSync(file, 'utf8').trim();
+  if (!token) die(`--pair-token-file ${file} is empty: it must hold the input capability printed by "scripts/matrix-eink token input --device <device-token-id>"`);
+  return token;
+}
+
+// readCert returns the PEM the helper must pin, from a file. Matrix's e-ink
+// listener uses its own locally generated certificate (scripts/matrix-eink
+// setup-tls), which no public authority vouches for, so the helper is given
+// that exact certificate rather than being asked to trust the system store.
+function readCert(file, existing) {
+  if (file === undefined) return existing;
+  if (!fs.existsSync(file)) die(`--relay-cert ${file} does not exist`);
+  const pem = fs.readFileSync(file, 'utf8');
+  if (!/-----BEGIN CERTIFICATE-----/.test(pem)) {
+    die(`--relay-cert ${file} is not a PEM certificate: it must be the "cert_pem" value that `
+        + '"scripts/matrix-eink setup-tls --json" printed on the Mac Studio');
+  }
+  return pem;
+}
+
+// readPin returns the hex SHA-256 of the certificate the helper must see. It
+// is a check on the configuration file, not the trust anchor: --relay-cert is.
+function readPin(value, file, existing) {
+  let pin = existing;
+  if (file !== undefined) {
+    if (!fs.existsSync(file)) die(`--relay-pin-file ${file} does not exist`);
+    pin = fs.readFileSync(file, 'utf8').trim();
+  }
+  if (value !== undefined) pin = String(value).trim();
+  if (pin && !/^[0-9a-f]{64}$/i.test(pin)) {
+    die(`--relay-pin ${pin} must be the 64-character "pin_sha256" value that `
+        + '"scripts/matrix-eink setup-tls --json" printed on the Mac Studio');
+  }
+  return pin ? pin.toLowerCase() : pin;
+}
+
+function buildConfig(flags, previous, paths, { requireRelay }) {
+  const old = previous || {};
+  const oldRelay = old.relay || {};
+  let url = flags.relay !== undefined ? String(flags.relay) : oldRelay.url;
+  if (requireRelay && !url) {
+    die('--relay is required: it is the Mac Studio\'s Matrix URL that this laptop helper connects '
+        + 'to over the tailnet (for example --relay https://studio.example.ts.net:7779). The helper '
+        + 'never connects to the tablet; the Studio\'s Matrix relays input to it.');
+  }
+  if (url && !/^https:\/\//i.test(url)) {
+    die(`--relay ${url} must be an https URL: the helper has no insecure fallback`);
+  }
+  const config = {
+    relay: {
+      url: url || '',
+      server_name: flags['relay-name'] !== undefined
+        ? String(flags['relay-name']) : (oldRelay.server_name || ''),
+    },
+    // The capability the Mac Studio issued for this helper. Header-only in
+    // use, and never printed by this script.
+    token: readPairToken(flags['pair-token-file'], old.token || ''),
+    device_token_id: flags.device !== undefined
+      ? String(flags.device) : (old.device_token_id || ''),
+    edge: normaliseEdge(flags.edge, old.edge || DEFAULT_EDGE),
+    display: normaliseDisplay(flags.display, old.display === undefined ? DEFAULT_DISPLAY : old.display),
+    escape: normaliseEscape(flags.escape, old.escape || DEFAULT_ESCAPE),
+    state_dir: old.state_dir || paths.state,
+    lease_deadline_ms: old.lease_deadline_ms || 1500,
+    queue_limit: old.queue_limit || 128,
+  };
+  // The Studio's certificate and its digest, carried over from the previous
+  // configuration unless this run supplies new ones. Without them the helper
+  // would have to fall back on the system trust store, which refuses Matrix's
+  // own locally generated certificate — so an install that names no
+  // certificate is refused here rather than failing later at the handshake.
+  const cert = readCert(flags['relay-cert'], oldRelay.cert_pem || '');
+  const pin = readPin(flags['relay-pin'], flags['relay-pin-file'], oldRelay.pin_sha256 || '');
+  if (cert) config.relay.cert_pem = cert;
+  if (pin) config.relay.pin_sha256 = pin;
+  if (requireRelay && !cert) {
+    die('--relay-cert is required: it is the Mac Studio\'s own e-ink TLS certificate, which this '
+        + 'helper pins. Take it from "scripts/matrix-eink setup-tls --json" on the Studio (the '
+        + '"cert_pem" value), copy it to this laptop over a channel you trust, and pass the file:\n'
+        + '  --relay-cert ~/studio-eink.pem --relay-pin <the "pin_sha256" value>\n'
+        + 'Matrix\'s certificate is locally generated, so there is no authority that could vouch '
+        + 'for it instead, and the helper has no insecure fallback.');
+  }
+  if (cert && pin) {
+    // A digest that does not belong to the certificate beside it would make
+    // every connection fail at the pin check with nothing to point at.
+    const der = Buffer.from(cert.split('-----BEGIN CERTIFICATE-----')[1]
+      .split('-----END CERTIFICATE-----')[0].replace(/\s+/g, ''), 'base64');
+    const got = crypto.createHash('sha256').update(der).digest('hex');
+    if (got !== pin) {
+      die(`--relay-pin ${pin} is not the digest of --relay-cert (that certificate is ${got}). `
+          + 'Both come from the same "scripts/matrix-eink setup-tls --json" output.');
+    }
+  }
+  if (requireRelay && !config.relay.server_name) {
+    config.relay.server_name = certCommonName(cert) || '';
+    if (!config.relay.server_name) {
+      die('--relay-name is required: it is the name the Studio\'s certificate was issued for, '
+          + 'which the helper verifies. "scripts/matrix-eink setup-tls --json" prints it as '
+          + '"server_name".');
+    }
+  }
+  return config;
+}
+
+// certCommonName reads the subject CN out of a PEM certificate, so an install
+// that supplied the certificate but not --relay-name still verifies a name.
+function certCommonName(pem) {
+  if (!pem) return '';
+  try {
+    const X509 = crypto.X509Certificate;
+    if (!X509) return '';
+    const subject = new X509(pem).subject || '';
+    const m = /(?:^|\n)CN=(.+)$/m.exec(subject);
+    return m ? m[1].trim() : '';
+  } catch (err) {
+    return '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// commands
+// ---------------------------------------------------------------------------
+
+function statusReport(paths) {
+  const record = readJSON(paths.record) || {};
+  const config = readJSON(paths.config);
+  const installed = fs.existsSync(paths.binary);
+  return {
+    app_path: paths.app,
+    bundle_id: BUNDLE_ID,
+    binary: paths.binary,
+    config: paths.config,
+    version: record.version || shippedVersion(),
+    executable: EXECUTABLE,
+    installed,
+    configured: Boolean(config),
+    // Never the capability itself.
+    relay_url: config ? (config.relay || {}).url || '' : '',
+    relay_server_name: config ? (config.relay || {}).server_name || '' : '',
+    device_token_id: config ? config.device_token_id || '' : '',
+    paired: Boolean(config && config.token),
+    edge: config ? config.edge : DEFAULT_EDGE,
+    display: config ? config.display : DEFAULT_DISPLAY,
+    escape: config ? config.escape : DEFAULT_ESCAPE,
+    config_mode: fs.existsSync(paths.config)
+      ? `0${(fs.statSync(paths.config).mode & 0o777).toString(8)}` : '',
+    rollback_available: fs.existsSync(paths.backup),
+    accessibility_grant: `System Settings > Privacy & Security > Accessibility > ${APP_NAME}`,
+    input_monitoring_grant: `System Settings > Privacy & Security > Input Monitoring > ${APP_NAME}`,
+  };
+}
+
+function cmdStatus(flags) {
+  const paths = layout(flags.prefix);
+  const report = statusReport(paths);
+  if (flags.json) {
+    say(JSON.stringify(report, null, 1));
+  } else {
+    say(`app        ${report.app_path}`);
+    say(`bundle id  ${report.bundle_id}`);
+    say(`binary     ${report.binary}${report.installed ? '' : '  (not installed)'}`);
+    say(`config     ${report.config}${report.configured ? ` (${report.config_mode})` : '  (not written)'}`);
+    say(`version    ${report.version}`);
+    say(`relay      ${report.relay_url || '(not configured)'}`);
+    say(`tablet     ${report.device_token_id || '(not bound)'}  paired=${report.paired}`);
+    say(`portal     ${report.edge} edge of ${report.display}, ${report.escape} returns control`);
+    say(`grants     ${report.accessibility_grant}`);
+    say(`           ${report.input_monitoring_grant}`);
+  }
+  return 0;
+}
+
+function cmdInstall(flags, { update }) {
+  const paths = layout(flags.prefix);
+  const previous = readJSON(paths.config);
+  if (update && !fs.existsSync(paths.binary)) {
+    die(`nothing to update: no helper is installed at ${paths.app}. Run "install" first.`);
+  }
+  const config = buildConfig(flags, previous, paths, { requireRelay: !update });
+  const version = shippedVersion();
+  const built = buildHelper(flags.binary);
+
+  fs.mkdirSync(paths.support, { recursive: true });
+  fs.mkdirSync(paths.backupDir, { recursive: true });
+  fs.mkdirSync(paths.state, { recursive: true });
+
+  // Keep the exact bytes of what is installed now, so an interrupted update
+  // can put it back unchanged.
+  let hadBinary = false;
+  if (fs.existsSync(paths.binary)) {
+    fs.copyFileSync(paths.binary, paths.backup);
+    hadBinary = true;
+  }
+  if (fs.existsSync(paths.config)) {
+    fs.copyFileSync(paths.config, paths.backupConfig);
+    fs.chmodSync(paths.backupConfig, 0o600);
+  }
+
+  try {
+    if (process.env.RM2_CONTROL_FAIL_STAGE === 'app') {
+      // Fail the way a real interruption does: part way through replacing the
+      // bundle, with the installed binary already gone.
+      if (fs.existsSync(paths.binary)) fs.rmSync(paths.binary);
+      throw new Error('RM2_CONTROL_FAIL_STAGE=app: replacing the app bundle was interrupted');
+    }
+    installBundle(paths, built, version);
+    if (process.env.RM2_CONTROL_FAIL_STAGE === 'config') {
+      throw new Error('RM2_CONTROL_FAIL_STAGE=config: writing the configuration was interrupted');
+    }
+    // The configuration is only rewritten once the bundle is in place, so a
+    // failed update cannot leave it half changed.
+    writePrivateJSON(paths.config, config);
+    writePrivateJSON(paths.record, {
+      version,
+      executable: EXECUTABLE,
+      bundle_id: BUNDLE_ID,
+      installed_at: new Date().toISOString(),
+      source_binary_sha256: sha256(built),
+    });
+  } catch (err) {
+    process.stderr.write(`rm2-control-install: ${update ? 'update' : 'install'} failed: `
+      + `${err.message}\n`);
+    let restored = false;
+    if (hadBinary && fs.existsSync(paths.backup)) {
+      fs.mkdirSync(path.dirname(paths.binary), { recursive: true });
+      fs.copyFileSync(paths.backup, paths.binary);
+      fs.chmodSync(paths.binary, 0o755);
+      restored = true;
+    }
+    if (fs.existsSync(paths.backupConfig)) {
+      fs.copyFileSync(paths.backupConfig, paths.config);
+      fs.chmodSync(paths.config, 0o600);
+    }
+    process.stderr.write(restored
+      ? 'rm2-control-install: rolled back — the previously installed helper has been restored '
+        + `byte for byte at ${paths.binary} and your configuration is unchanged. `
+        + 'Nothing needs to be re-paired; run "update" again when the cause is fixed.\n'
+      : 'rm2-control-install: rolled back — nothing was installed, so the system is unchanged. '
+        + 'Your configuration is untouched.\n');
+    return 1;
+  }
+
+  if (!flags.quiet) {
+    say(`${update ? 'updated' : 'installed'} ${APP_NAME} ${version}`);
+    say(`  app     ${paths.app}`);
+    say(`  binary  ${paths.binary}`);
+    say(`  config  ${paths.config} (0600)`);
+    say(`  relay   ${config.relay.url}   <- the Mac Studio's Matrix, over the tailnet`);
+    say(`  tablet  ${config.device_token_id || '(not bound: pass --device <device-token-id>)'}`);
+    say(`  portal  ${config.edge} edge of ${config.display}; ${config.escape} returns control`);
+    say(`  paired  ${config.token ? 'yes (the capability is in the 0600 config and is not printed)' : 'no (pass --pair-token-file)'}`);
+    say('');
+    say(`Grant both, to ${APP_NAME}, then quit and relaunch it:`);
+    say(`  System Settings > Privacy & Security > Accessibility`);
+    say(`  System Settings > Privacy & Security > Input Monitoring`);
+    say(`Check it with: "${paths.binary}" doctor --config "${paths.config}" --json`);
+  }
+  return 0;
+}
+
+function cmdRollback(flags) {
+  const paths = layout(flags.prefix);
+  if (!fs.existsSync(paths.backup)) {
+    process.stderr.write('rm2-control-install: there is no previous helper to roll back to '
+      + `(nothing at ${paths.backup})\n`);
+    return 2;
+  }
+  fs.mkdirSync(path.dirname(paths.binary), { recursive: true });
+  fs.copyFileSync(paths.backup, paths.binary);
+  fs.chmodSync(paths.binary, 0o755);
+  if (fs.existsSync(paths.backupConfig)) {
+    fs.copyFileSync(paths.backupConfig, paths.config);
+    fs.chmodSync(paths.config, 0o600);
+  }
+  say(`rolled back to the previous helper at ${paths.binary}`);
+  say('Quit and relaunch RM2 Control for the rollback to take effect.');
+  return 0;
+}
+
+function cmdRemove(flags) {
+  const paths = layout(flags.prefix);
+  const removed = [];
+  for (const target of [paths.app, paths.support]) {
+    if (fs.existsSync(target)) {
+      fs.rmSync(target, { recursive: true, force: true });
+      removed.push(target);
+    }
+  }
+  if (removed.length === 0) {
+    say(`nothing to remove: no helper is installed under ${paths.root}`);
+    return 0;
+  }
+  for (const target of removed) say(`removed ${target}`);
+  say('The configuration and the paired capability are gone with it. Revoke the capability on the '
+      + 'Mac Studio too: scripts/matrix-eink revoke <input-token-id>');
+  say(`macOS keeps its own record of the grants: remove ${APP_NAME} from`);
+  say('  System Settings > Privacy & Security > Accessibility');
+  say('  System Settings > Privacy & Security > Input Monitoring');
+  return 0;
+}
+
+const USAGE = `rm2-control-install — the macOS laptop helper for the reMarkable 2
+
+  install   --relay <https url of the Mac Studio's Matrix> [--relay-name <cert name>]
+            [--device <device-token-id>] [--pair-token-file <file>]
+            [--edge ${EDGES.join('|')}] [--display main|<id>] [--escape ${DEFAULT_ESCAPE}]
+            [--prefix <root>] [--binary <path>]
+  status    [--prefix <root>] [--json]
+  update    [--prefix <root>] [any install option, to change it]
+  rollback  [--prefix <root>]
+  remove    [--prefix <root>]
+
+See docs/RM2_INPUT.md for the full procedure and the two TCC grants.`;
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const command = args._[0];
+  switch (command) {
+    case 'install': return cmdInstall(args.flags, { update: false });
+    case 'update': return cmdInstall(args.flags, { update: true });
+    case 'status': return cmdStatus(args.flags);
+    case 'rollback': return cmdRollback(args.flags);
+    case 'remove': return cmdRemove(args.flags);
+    case 'help': case undefined: say(USAGE); return command === undefined ? 2 : 0;
+    default:
+      process.stderr.write(`rm2-control-install: unknown command ${command}\n${USAGE}\n`);
+      return 2;
+  }
+}
+
+process.exit(main());

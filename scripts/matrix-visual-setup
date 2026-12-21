@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// matrix-visual-setup - one explicit setup for supported visual-companion capture.
+//
+//   install   --home <dir> --port <n> --tmux-socket <path> --settings <file> [--dispatch-config <file>]
+//   status    --home <dir> --port <n> --settings <file> [--dispatch-config <file>] [--json]
+//   uninstall --settings <file>
+//
+// Optional browser reuse (opt-in, separate from capture; see docs/browser-reuse.md):
+//   install-browser   --home <dir> --port <n> --tmux-socket <path> --settings <file> --browser-id <id> [--dispatch-config <file>]
+//   uninstall-browser --home <dir> --settings <file>        (restores plain capture behaviour)
+//   install-opener    --destination <file>                   (wrap a legacy opener such as matrix_open.sh; backs it up)
+//   uninstall-opener  --destination <file>                   (restores the backup, idempotent)
+//
+// Capture covers file writes (Write, Edit, MultiEdit, NotebookEdit) and successful `Artifact` publishes.
+// install writes ONE PostToolUse hook (hooks/matrix-visual-dispatch.js) into the settings file you
+// name, records which Matrix instance owns which tmux socket in a mapping file, and pairs a producer
+// credential for that instance when it is reachable (otherwise evidence spools and delivers later).
+// It is idempotent, preserves every unrelated setting and hook, and never touches a file you did not
+// name (no global settings, no launchd, no live instance unless you point it there).
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const DISPATCHER = path.join(ROOT, 'hooks', 'matrix-visual-dispatch.js');
+const PAIR = path.join(__dirname, 'visual-pair');
+const MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Artifact';
+const MARK = 'matrix-visual-dispatch';
+const BROWSER_DISPATCHER = path.join(ROOT, 'hooks', 'matrix-browser-dispatch.js');
+const BROWSER_MARK = 'matrix-browser-dispatch';
+const BROWSER_EVENTS = ['SessionStart', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure'];
+const BROWSER_MATCHER = 'mcp__claude-in-chrome__(tabs_context_mcp|tabs_create_mcp|navigate|tabs_close_mcp)';
+const OPENER = path.join(__dirname, 'matrix-open');
+const OPENER_MARK = '# matrix-open wrapper (managed by matrix-visual-setup)';
+
+function flag(args, name, fallback) {
+  const i = args.indexOf(`--${name}`);
+  return i === -1 ? fallback : args[i + 1];
+}
+const has = (args, name) => args.includes(`--${name}`);
+function need(args, name) {
+  const v = flag(args, name);
+  if (!v) throw new Error(`--${name} is required`);
+  return v;
+}
+function absolute(p, what) {
+  if (!path.isAbsolute(p)) throw new Error(`${what} must be an absolute path`);
+  return path.resolve(p);
+}
+const shq = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+function readJson(file, fallback) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
+  if (!text.trim()) return fallback;
+  try { return JSON.parse(text); } catch { throw new Error(`${file} is not valid JSON; refusing to modify it`); }
+}
+
+function writeJson(file, doc, mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, mode ? { mode } : undefined);
+  fs.renameSync(tmp, file);
+}
+
+function defaultDispatchConfig() { return path.join(os.homedir(), '.config', 'matrix-visual', 'dispatch.json'); }
+
+function isVisualGroupHook(h) { return h && typeof h.command === 'string' && h.command.includes(MARK); }
+
+function stripVisual(settings) {
+  const post = settings.hooks && Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : null;
+  if (!post) return 0;
+  let removed = 0;
+  const kept = [];
+  for (const g of post) {
+    const hooks = Array.isArray(g && g.hooks) ? g.hooks : null;
+    if (!hooks) { kept.push(g); continue; }
+    const remaining = hooks.filter(h => !isVisualGroupHook(h));
+    removed += hooks.length - remaining.length;
+    if (remaining.length === hooks.length) kept.push(g);
+    else if (remaining.length) kept.push({ ...g, hooks: remaining });
+  }
+  if (removed) {
+    if (kept.length) settings.hooks.PostToolUse = kept; else delete settings.hooks.PostToolUse;
+    if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
+  }
+  return removed;
+}
+
+function install(args) {
+  const home = absolute(need(args, 'home'), '--home');
+  const port = Number(need(args, 'port'));
+  const socket = absolute(need(args, 'tmux-socket'), '--tmux-socket');
+  const settingsPath = absolute(need(args, 'settings'), '--settings');
+  const mapping = absolute(flag(args, 'dispatch-config', defaultDispatchConfig()), '--dispatch-config');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port must be a TCP port');
+
+  const settings = readJson(settingsPath, {});
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error(`${settingsPath} is not a settings object`);
+  const doc = readJson(mapping, { instances: [] });
+  if (!doc || !Array.isArray(doc.instances)) throw new Error(`${mapping} is not a dispatch mapping; refusing to modify it`);
+
+  stripVisual(settings);
+  const prefix = has(args, 'dispatch-config') ? `MATRIX_VISUAL_DISPATCH_CONFIG=${shq(mapping)} ` : '';
+  const command = `${prefix}${shq(process.execPath)} ${shq(DISPATCHER)}`;
+  settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
+  const post = Array.isArray(settings.hooks.PostToolUse) ? settings.hooks.PostToolUse : [];
+  post.push({ matcher: MATCHER, hooks: [{ type: 'command', command }] });
+  settings.hooks.PostToolUse = post;
+  writeJson(settingsPath, settings);
+
+  // One instance per socket; re-installing the same socket replaces its entry.
+  doc.instances = doc.instances.filter(i => !(i && i.socket === socket));
+  doc.instances.push({ home, port, socket });
+  writeJson(mapping, doc, 0o600);
+
+  let pairing = 'not attempted';
+  try {
+    execFileSync(process.execPath, [PAIR, 'producer', '--port', String(port)], { env: { ...process.env, MATRIX_HOME: home }, stdio: 'pipe', timeout: 15000 });
+    pairing = 'paired';
+  } catch {
+    pairing = 'pending: that Matrix is not reachable or the visual registry is not enabled. Evidence is spooled meanwhile; rerun install (or scripts/visual-pair producer) once it is up.';
+  }
+  process.stdout.write(`installed one visual capture hook in ${settingsPath}\ninstance ${home} port ${port} socket ${socket}\nproducer pairing: ${pairing}\n`
+    + 'Already-running Claude processes cache their settings: restart them (or reload via /hooks) once. New sessions need nothing.\n');
+  return 0;
+}
+
+function browserHookCount(settings) {
+  const out = {};
+  for (const ev of BROWSER_EVENTS) {
+    out[ev] = 0;
+    for (const g of (settings && settings.hooks && settings.hooks[ev]) || []) for (const h of (g.hooks || [])) if (h && typeof h.command === 'string' && h.command.includes(BROWSER_MARK)) out[ev] += 1;
+  }
+  return out;
+}
+
+function status(args) {
+  const home = absolute(need(args, 'home'), '--home');
+  const port = Number(need(args, 'port'));
+  const settingsPath = absolute(need(args, 'settings'), '--settings');
+  const mapping = absolute(flag(args, 'dispatch-config', defaultDispatchConfig()), '--dispatch-config');
+  const notes = [];
+
+  let settings = null;
+  try { settings = readJson(settingsPath, null); } catch (e) { notes.push(e.message); }
+  const cmds = [];
+  for (const g of (settings && settings.hooks && settings.hooks.PostToolUse) || []) for (const h of (g.hooks || [])) if (isVisualGroupHook(h)) cmds.push(h.command);
+  if (cmds.length === 0) notes.push(`No visual hook is installed in ${settingsPath}: run matrix-visual-setup install.`);
+  if (cmds.length > 1) notes.push('More than one visual hook is installed: run install again to collapse them.');
+
+  let entry = null;
+  try {
+    const doc = readJson(mapping, null);
+    const hits = ((doc && doc.instances) || []).filter(i => i && i.home === home && Number(i.port) === port);
+    if (hits.length === 1) entry = hits[0];
+    else if (hits.length > 1) notes.push('The dispatch mapping lists this instance under several sockets.');
+    else notes.push(`The dispatch mapping ${mapping} has no entry for ${home}:${port}.`);
+  } catch (e) { notes.push(e.message); }
+
+  const tokenFile = path.join(home, 'visual', 'producer-token');
+  let paired = false;
+  try { paired = fs.readFileSync(tokenFile, 'utf8').trim().length > 0; } catch { /* not paired */ }
+  if (!paired) notes.push('No producer credential: evidence is spooled until scripts/visual-pair producer runs against this instance.');
+
+  let evidenceSeen = false;
+  let lastEvidenceAt = null;
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'visual', 'state.json'), 'utf8'));
+    for (const [k, e] of Object.entries(state.sourceEvents || {})) {
+      if (/:claude-/.test(k)) { evidenceSeen = true; lastEvidenceAt = Math.max(lastEvidenceAt || 0, Number(e.at) || 0); }
+    }
+  } catch { /* no state yet */ }
+  if (!evidenceSeen) notes.push('No capture evidence has been observed yet. Configured is not working: write an HTML, PDF or image file in a session and check again.');
+  notes.push('Claude processes that were already running cache their settings: restart them (or reload via /hooks) once so they pick up the hook.');
+
+  const installed = cmds.length === 1 && !!entry;
+  const out = {
+    configured: { installed, home, port, socket: entry ? entry.socket : null, settingsPath, hookCommand: cmds[0] || null },
+    pairing: { state: paired ? 'producer_token_present' : 'not_paired', tokenFile },
+    observed: { evidenceSeen, lastEvidenceAt },
+    captureHealthy: installed && paired && evidenceSeen,
+    browser: require('../server/lib/visual/browser-status').browserStatus(home),
+    browserHooks: browserHookCount(settings),
+    notes,
+  };
+  if (has(args, 'json')) process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+  else process.stdout.write(`${installed ? 'installed' : 'NOT installed'}; pairing ${out.pairing.state}; evidence ${evidenceSeen ? 'observed' : 'not yet observed'}\n${notes.map(n => `- ${n}`).join('\n')}\n`);
+  return 0;
+}
+
+function uninstall(args) {
+  const settingsPath = absolute(need(args, 'settings'), '--settings');
+  const settings = readJson(settingsPath, null);
+  if (!settings) { process.stdout.write('nothing to remove\n'); return 0; }
+  const removed = stripVisual(settings);
+  if (removed) writeJson(settingsPath, settings);
+  process.stdout.write(`removed ${removed} visual hook(s) from ${settingsPath}; everything else was left as is\n`);
+  return 0;
+}
+
+// ---- optional browser reuse -------------------------------------------------------------------------
+function stripBrowser(settings) {
+  let removed = 0;
+  if (!settings.hooks) return 0;
+  for (const ev of BROWSER_EVENTS) {
+    const list = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev] : null;
+    if (!list) continue;
+    const kept = [];
+    for (const g of list) {
+      const hooks = Array.isArray(g && g.hooks) ? g.hooks : null;
+      if (!hooks) { kept.push(g); continue; }
+      const remaining = hooks.filter(h => !(h && typeof h.command === 'string' && h.command.includes(BROWSER_MARK)));
+      removed += hooks.length - remaining.length;
+      if (remaining.length === hooks.length) kept.push(g);
+      else if (remaining.length) kept.push({ ...g, hooks: remaining });
+    }
+    if (kept.length) settings.hooks[ev] = kept; else delete settings.hooks[ev];
+  }
+  if (removed && Object.keys(settings.hooks).length === 0) delete settings.hooks;
+  return removed;
+}
+
+function installBrowser(args) {
+  const home = absolute(need(args, 'home'), '--home');
+  const port = Number(need(args, 'port'));
+  const socket = absolute(need(args, 'tmux-socket'), '--tmux-socket');
+  const settingsPath = absolute(need(args, 'settings'), '--settings');
+  const mapping = absolute(flag(args, 'dispatch-config', defaultDispatchConfig()), '--dispatch-config');
+  const browserId = need(args, 'browser-id');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port must be a TCP port');
+  if (!/^[0-9a-f]{12}$/.test(browserId)) throw new Error('--browser-id must be a paired browser id (matrix-browser pair-browser)');
+  const { createBrowserStore } = require('../server/lib/visual/browser-store');
+  const doc0 = createBrowserStore({ dir: path.join(home, 'visual') }).read();
+  if (!doc0.browsers[browserId] || doc0.browsers[browserId].revoked) throw new Error(`browser ${browserId} is not paired with ${home}; run matrix-browser pair-browser first`);
+
+  const settings = readJson(settingsPath, {});
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error(`${settingsPath} is not a settings object`);
+  const map = readJson(mapping, { instances: [] });
+  if (!map || !Array.isArray(map.instances)) throw new Error(`${mapping} is not a dispatch mapping; refusing to modify it`);
+
+  stripBrowser(settings);
+  const prefix = has(args, 'dispatch-config') ? `MATRIX_VISUAL_DISPATCH_CONFIG=${shq(mapping)} ` : '';
+  const command = `${prefix}${shq(process.execPath)} ${shq(BROWSER_DISPATCHER)}`;
+  settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
+  for (const ev of BROWSER_EVENTS) {
+    const list = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev] : [];
+    list.push(ev === 'SessionStart' ? { hooks: [{ type: 'command', command }] } : { matcher: BROWSER_MATCHER, hooks: [{ type: 'command', command }] });
+    settings.hooks[ev] = list;
+  }
+  writeJson(settingsPath, settings);
+
+  // The instance mapping is shared with capture; keep the existing entry for this socket intact.
+  if (!map.instances.some(i => i && i.socket === socket && i.home === home && i.port === port)) {
+    map.instances = map.instances.filter(i => !(i && i.socket === socket));
+    map.instances.push({ home, port, socket });
+    writeJson(mapping, map, 0o600);
+  }
+  require('../server/lib/visual/browser-local').writeBrowserConfig(home, { enabled: true, browserId, toolPrefix: flag(args, 'tool-prefix', 'mcp__claude-in-chrome__') });
+
+  let pairing = 'present';
+  if (!fs.existsSync(path.join(home, 'visual', 'producer-token'))) {
+    try { execFileSync(process.execPath, [PAIR, 'producer', '--port', String(port)], { env: { ...process.env, MATRIX_HOME: home }, stdio: 'pipe', timeout: 15000 }); pairing = 'paired'; }
+    catch { pairing = 'pending: Matrix is not reachable or the visual registry is off; rerun install-browser once it is up (browser tabs are not recorded without it).'; }
+  }
+  process.stdout.write(`installed browser reuse hooks (SessionStart, PreToolUse, PostToolUse, PostToolUseFailure) in ${settingsPath}\ninstance ${home} port ${port} socket ${socket}; browser ${browserId}\nproducer credential: ${pairing}\n`
+    + 'Configured is not working: it counts as working only once a session reports a tab inventory (matrix-browser status).\nAlready-running Claude processes cache their settings: restart them (or reload via /hooks) once.\n');
+  return 0;
+}
+
+function uninstallBrowser(args) {
+  const settingsPath = absolute(need(args, 'settings'), '--settings');
+  const home = flag(args, 'home') ? absolute(flag(args, 'home'), '--home') : null;
+  const settings = readJson(settingsPath, null);
+  let removed = 0;
+  if (settings) { removed = stripBrowser(settings); if (removed) writeJson(settingsPath, settings); }
+  if (home) {
+    const L = require('../server/lib/visual/browser-local');
+    try { fs.rmSync(L.configFile(home), { force: true }); } catch { /* already gone */ }
+  }
+  process.stdout.write(`removed ${removed} browser reuse hook(s) from ${settingsPath}${home ? ' and disabled it for that instance' : ''}; capture hooks and everything else were left as is\n`);
+  return 0;
+}
+
+function installOpener(args) {
+  const dest = absolute(need(args, 'destination'), '--destination');
+  let existing = null;
+  try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const backup = `${dest}.matrix-backup`;
+  if (existing !== null && !existing.includes(OPENER_MARK)) {
+    if (fs.existsSync(backup)) throw new Error(`${backup} already exists; refusing to overwrite a previous backup`);
+    fs.copyFileSync(dest, backup);
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const body = `#!/bin/sh\n${OPENER_MARK}\nexec ${shq(process.execPath)} ${shq(OPENER)} "$@"\n`;
+  if (existing !== body) { const tmp = `${dest}.${process.pid}.tmp`; fs.writeFileSync(tmp, body, { mode: 0o755 }); fs.renameSync(tmp, dest); }
+  process.stdout.write(`installed the matrix-open wrapper at ${dest}${fs.existsSync(backup) ? ` (previous file kept at ${backup})` : ''}\n`);
+  return 0;
+}
+
+function uninstallOpener(args) {
+  const dest = absolute(need(args, 'destination'), '--destination');
+  const backup = `${dest}.matrix-backup`;
+  let cur = null;
+  try { cur = fs.readFileSync(dest, 'utf8'); } catch { /* absent */ }
+  if (cur !== null && !cur.includes(OPENER_MARK)) { process.stdout.write(`${dest} is not the matrix-open wrapper; left as is\n`); return 0; }
+  if (fs.existsSync(backup)) { fs.renameSync(backup, dest); process.stdout.write(`restored ${dest} from ${backup}\n`); }
+  else if (cur !== null) { fs.rmSync(dest); process.stdout.write(`removed the wrapper at ${dest} (there was no earlier file)\n`); }
+  else process.stdout.write('nothing to remove\n');
+  return 0;
+}
+
+try {
+  const [cmd, ...args] = process.argv.slice(2);
+  const run = { install, status, uninstall, 'install-browser': installBrowser, 'uninstall-browser': uninstallBrowser, 'install-opener': installOpener, 'uninstall-opener': uninstallOpener }[cmd];
+  if (!run) { process.stderr.write('usage: matrix-visual-setup install|status|uninstall|install-browser|uninstall-browser|install-opener|uninstall-opener (see the header of this file)\n'); process.exit(2); }
+  process.exit(run(args));
+} catch (e) {
+  process.stderr.write(`matrix-visual-setup: ${e.message}\n`);
+  process.exit(1);
+}

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The build controller that ships with Matrix (vendor/build-controller), installed by ./install.sh into its own
+# Python environment under the Matrix folder. This wrapper is what `buildctl` and the Builds page run.
+MATRIX_HOME="${MATRIX_HOME:-$HOME/.matrix}"
+REAL="$MATRIX_HOME/build-controller/venv/bin/buildctl"
+if [[ ! -x "$REAL" ]]; then
+  echo "The build controller is not installed. Run ./install.sh in the Matrix folder again and answer yes to it." >&2
+  echo "It needs both Claude Code and Codex installed and signed in." >&2
+  exit 127
+fi
+exec "$REAL" "$@"

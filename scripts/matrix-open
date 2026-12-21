@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// matrix-open - repository-owned replacement for the append-only matrix_open.sh.
+//
+//   matrix-open [--conversation <id>] [--json] <url> [<url>...]
+//   matrix-open --home <dir> --port <n> --incarnation <si_...> <url>...      (outside a Matrix tmux pane)
+//
+// For each URL, inside the session's focus window (the companion):
+//   * a controlled tab already showing that exact URL     -> that reference is selected, nothing else
+//   * a controlled tab on the same origin                  -> the requested destination is recorded on
+//       that reference and the normal Claude navigation workflow is requested (this tool never drives
+//       the browser); the confirmed URL stays what Chrome last reported
+//   * neither                                              -> a plainly labelled EXTERNAL reference; no
+//       Chrome window or tab is opened and nothing is claimed to be loaded
+// Anything it cannot resolve (invalid URL, no/ambiguous session, unknown instance, Matrix not
+// reachable) is reported and NOTHING is opened elsewhere. Exit 0 only when every URL succeeded.
+
+const L = require('../server/lib/visual/browser-local');
+
+const flag = (args, name, fallback) => { const i = args.indexOf(`--${name}`); return i === -1 ? fallback : args[i + 1]; };
+const has = (args, name) => args.includes(`--${name}`);
+const FLAGS_WITH_VALUE = new Set(['--conversation', '--home', '--port', '--incarnation']);
+
+async function main(args) {
+  const urls = args.filter((a, i) => !a.startsWith('--') && !FLAGS_WITH_VALUE.has(args[i - 1]));
+  const json = has(args, 'json');
+  const fail = (code, message, results = []) => {
+    if (json) process.stdout.write(`${JSON.stringify({ ok: false, code, message, results })}\n`);
+    else process.stderr.write(`matrix-open: ${message}${code ? ` [${code}]` : ''}\n`);
+    return 1;
+  };
+  if (urls.length === 0) return fail('usage', 'at least one URL is required');
+  let b;
+  try {
+    b = await L.resolveBinding({ conversation: flag(args, 'conversation', null),
+      explicit: flag(args, 'incarnation') ? { home: flag(args, 'home'), port: Number(flag(args, 'port')), incarnation: flag(args, 'incarnation') } : null });
+  } catch (e) { return fail(e.code || 'no_binding', e.message); }
+  const body = { urls, ...(b.conversationId ? { conversationId: b.conversationId } : {}), ...(b.evidence ? { evidence: b.evidence } : { binding: { incarnation: b.incarnation } }) };
+  const r = await L.callMatrix(b.inst, 'POST', '/browser/open', body, { timeoutMs: 8000 });
+  if (r.status === 0) return fail((r.json && r.json.error && r.json.error.code) || 'matrix_unreachable', 'Matrix (the focus window) is not reachable, so nothing was opened');
+  if (r.status !== 200 || !r.json) return fail((r.json && r.json.error && r.json.error.code) || 'refused', `Matrix refused the request: ${(r.json && r.json.error && r.json.error.message) || r.status}`);
+  if (json) { process.stdout.write(`${JSON.stringify(r.json)}\n`); return r.json.ok ? 0 : 1; }
+  for (const x of r.json.results) {
+    if (!x.ok) process.stdout.write(`FAILED  ${x.url}  ${x.message} [${x.code}]\n`);
+    else if (x.action === 'selected') process.stdout.write(`SHOWN   ${x.url}  already open in controlled tab ${x.tabId}; selected in the focus window (Show controlled tab brings it forward)\n`);
+    else if (x.action === 'navigate_requested') process.stdout.write(`REQUEST ${x.url}  controlled tab ${x.tabId} is on the same site (currently ${x.confirmedUrl}). ${x.next}\n`);
+    else process.stdout.write(`EXTERNAL ${x.url}  listed in the focus window as an external page; no browser window was opened and it is not known to be loaded\n`);
+  }
+  return r.json.ok ? 0 : 1;
+}
+
+main(process.argv.slice(2)).then(c => process.exit(c), e => { process.stderr.write(`matrix-open: ${e.message}\n`); process.exit(1); });

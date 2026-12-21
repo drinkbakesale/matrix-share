@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+// textapps-preflight — checks the Mac side of the tablet's Messages and Web apps.
+// It never sends a message and never prints one.
+//
+//   textapps-preflight [--json] [--local-only]
+//       [--matrix-url URL]   where Matrix answers on this Mac (default http://127.0.0.1:$MATRIX_PORT or 7778)
+//       [--db PATH] [--osascript PATH] [--osacompile PATH]   other locations (for testing the checks themselves)
+//
+// Two views are reported, because macOS grants privacy permissions per program:
+//   "this terminal"  what the program you ran this from may do;
+//   "Matrix service" what the Matrix process that launchd runs may do — the one that matters.
+// Exit code 0 only when every required check passed.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const https = require('https');
+const { spawnSync } = require('child_process');
+
+const REPO = path.resolve(__dirname, '..');
+const HOME = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const args = process.argv.slice(2);
+const has = (f) => args.includes(`--${f}`);
+const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
+const osascript = opt('osascript', '/usr/bin/osascript');
+const osacompile = opt('osacompile', '/usr/bin/osacompile');
+const matrixUrl = opt('matrix-url', `http://127.0.0.1:${process.env.MATRIX_PORT || 7778}`);
+
+const checks = [];
+const add = (name, ok, code, detail, fix = '', required = true) => checks.push({ name, ok, code: ok ? 'ok' : code, detail, fix: ok ? '' : fix, required });
+
+function post(url, token) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(url); } catch { return resolve({ error: `"${url}" is not a URL` }); }
+    const mod = u.protocol === 'https:' ? https : http;
+    const req = mod.request({ host: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname, method: 'POST', timeout: 20000, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => { let body = null; try { body = JSON.parse(text); } catch { /* not JSON */ } resolve({ status: res.statusCode, body }); });
+    });
+    req.on('timeout', () => { req.destroy(); resolve({ error: 'no answer within 20 seconds' }); });
+    req.on('error', (err) => resolve({ error: err.code || err.message }));
+    req.end('{}');
+  });
+}
+
+const FIX = {
+  messages_permission: (program) => `System Settings → Privacy & Security → Full Disk Access → add and turn on: ${program}. Then restart Matrix.`,
+  messages_automation_denied: (program) => `System Settings → Privacy & Security → Automation → ${path.basename(program)} → turn on Messages. If it is not listed, restart Matrix and run this again: macOS then asks once.`,
+  messages_schema_unsupported: () => 'This macOS stores Messages in a form this version does not read. Nothing is shown rather than a partial list; update Matrix.',
+  messages_db_missing: () => 'Open Messages on this Mac and sign in, then run this again.',
+  messages_db_locked: () => 'Another program has the Messages database locked. Run this again in a moment.',
+  messages_db_corrupt: () => 'The file at that path is not a readable Messages database.',
+};
+const fixFor = (code, program) => (FIX[code] ? FIX[code](program) : '');
+
+function report(view, program, m) {
+  if (!m.database) return;
+  add(`${view}: Messages database`, m.database.ok === true, m.database.code || 'messages_db_unreadable', m.database.ok ? `readable (${m.database.conversations} conversations)` : m.database.error, fixFor(m.database.code, program));
+  if (m.contacts && m.contacts.enabled !== false) add(`${view}: contact names`, m.contacts.ok === true, m.contacts.code || 'contacts_unreadable', m.contacts.ok ? `readable (${m.contacts.people} named contacts, ${m.contacts.numbers} phone numbers, ${m.contacts.emails} addresses)` : m.contacts.error, 'Without this, Messages on the tablet shows phone numbers in place of names. Full Disk Access for the program named above covers Contacts as well.', false);
+  if (m.helper) add(`${view}: send helper`, m.helper.ok === true, m.helper.code || 'helper_missing', m.helper.ok ? `${m.helper.runner} with ${path.basename(m.helper.send_script)}` : m.helper.error, 'The send helper is part of macOS (osascript) and of this repository (macos/textapps). Reinstall the missing piece.');
+  if (m.automation) add(`${view}: permission to control Messages`, m.automation.ok === true, m.automation.code || 'messages_unavailable', m.automation.ok ? `allowed; Messages can address ${m.automation.addressable} of the ${m.automation.checked} most recent conversations` : m.automation.error, fixFor(m.automation.code, program) || 'Open Messages on this Mac and run this again.');
+  if (m.automation && m.automation.ok && m.automation.checked > 0 && m.automation.addressable === 0) add(`${view}: replying`, false, 'chat_mapping', 'Messages could not address any recent conversation by its identifier, so replies would be refused (never re-addressed).', 'Reading still works. Report the macOS version; see docs/TEXT_APPS.md, "Hardware checklist".');
+}
+
+(async () => {
+  // 1. Runtime.
+  let sqliteOk = false;
+  try { require('node:sqlite'); sqliteOk = true; } catch { /* reported below */ }
+  add('runtime: Node with built-in SQLite', sqliteOk, 'runtime_missing', sqliteOk ? `${process.version} (${fs.realpathSync(process.execPath)})` : `${process.version} has no node:sqlite`, 'Matrix needs Node 22.13 or newer (brew upgrade node), for the service as well as for this check.');
+  add('platform: macOS', process.platform === 'darwin', 'unsupported_platform', process.platform, 'Messages can only be read and sent on a Mac. Web alone works elsewhere.', false);
+
+  // 2. Helper: present, and the fixed scripts compile.
+  const sendScript = path.join(REPO, 'macos', 'textapps', 'send-message.applescript');
+  const probeScript = path.join(REPO, 'macos', 'textapps', 'probe-messages.applescript');
+  const missing = [osascript, osacompile, sendScript, probeScript].filter((f) => { try { fs.accessSync(f, fs.constants.R_OK); return false; } catch { return true; } });
+  if (missing.length) {
+    add('helper: script runner and scripts', false, 'helper_missing', `missing: ${missing.join(', ')}`, 'osascript and osacompile are part of macOS; the two scripts are in macos/textapps of this repository.');
+  } else {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'textapps-preflight-'));
+    const bad = [];
+    for (const s of [sendScript, probeScript]) {
+      const r = spawnSync(osacompile, ['-o', path.join(tmp, `${path.basename(s)}.scpt`), s], { encoding: 'utf8', timeout: 60000 });
+      if (r.error || r.status !== 0) bad.push(`${path.basename(s)}: ${(r.stderr || (r.error && r.error.message) || '').trim().slice(0, 200)}`);
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+    add('helper: the fixed send and probe scripts compile', bad.length === 0, 'helper_broken', bad.length ? bad.join('; ') : `${path.basename(sendScript)}, ${path.basename(probeScript)} (compiled only; nothing was run or sent)`, 'The scripts in macos/textapps were changed or this macOS no longer accepts them.');
+  }
+
+  // 3. This terminal's view (useful before the service is restarted; never decisive).
+  if (sqliteOk && !missing.length) {
+    const { createMacMessages } = require(path.join(REPO, 'server/lib/textapps/messages-mac'));
+    const o = { osascript };
+    if (opt('db')) o.dbPath = opt('db');
+    const m = await createMacMessages(o).health();
+    const before = checks.length;
+    report('this terminal', fs.realpathSync(process.execPath), m);
+    if (!has('local-only')) for (const c of checks.slice(before)) c.required = false;
+  }
+
+  // 4. The running service's view.
+  if (!has('local-only')) {
+    let token = null;
+    try { token = fs.readFileSync(path.join(HOME, 'eink', 'hook-token'), 'utf8').trim(); } catch { /* reported below */ }
+    if (!token) {
+      add('Matrix service: reachable', false, 'endpoint_unreachable', `no hook token in ${path.join(HOME, 'eink')}`, `Run scripts/matrix-eink install-hook first. If Matrix keeps its files elsewhere, run this with MATRIX_HOME=<that folder>.`);
+    } else {
+      const r = await post(`${matrixUrl.replace(/\/+$/, '')}/api/eink/v1/apps/health`, token);
+      if (r.error || !r.body || r.status !== 200) {
+        const why = r.error ? r.error : `HTTP ${r.status}${r.body && r.body.error ? `: ${r.body.error}` : ''}`;
+        add('Matrix service: reachable', false, 'endpoint_unreachable', `${matrixUrl} did not answer the health check (${why})`, 'Start or restart Matrix (launchctl kickstart -k gui/$UID/com.claude-remote.app). A 401 means MATRIX_HOME here is not the folder the service uses.');
+      } else {
+        const h = r.body;
+        add('Matrix service: reachable', true, 'ok', `${matrixUrl}, process ${h.pid}, program ${h.program} (${h.node})`);
+        add('Matrix service: text apps configured', h.configured === true, 'not_configured', h.configured ? h.config_file : h.reason, `Run scripts/textapps-setup enable with MATRIX_HOME=${path.dirname(path.dirname(h.config_file))}, then restart Matrix.`);
+        if (h.configured) {
+          add('Matrix service: send ledger', h.send_ledger.ok === true, 'ledger_unavailable', h.send_ledger.ok ? 'open' : h.send_ledger.error, 'Messages stays closed until the ledger file is inspected; see docs/TEXT_APPS.md, "Recovery".');
+          add('Matrix service: Web', h.web.enabled === true, 'web_off', h.web.enabled ? 'on (anonymous pages and search; no Safari cookies)' : 'off in the configuration', 'scripts/textapps-setup enable', false);
+          if (h.messages.enabled) report('Matrix service', h.program, h.messages);
+          else add('Matrix service: Messages', false, 'messages_off', 'off in the configuration', 'scripts/textapps-setup enable', false);
+        }
+      }
+    }
+    // Home route for the tablet.
+    let lan = null;
+    try { lan = JSON.parse(fs.readFileSync(path.join(HOME, 'eink', 'listen.json'), 'utf8')).address; } catch { /* reported below */ }
+    add('home route: pinned TLS listener for the tablet', !!lan && fs.existsSync(path.join(HOME, 'eink', 'tls', 'cert.pem')), 'lan_not_configured', lan ? `configured for ${lan}:7779` : 'not configured', 'scripts/matrix-eink setup-tls --bind <this Mac\'s LAN address>, then restart Matrix.', false);
+  }
+
+  const failed = checks.filter((c) => !c.ok && c.required);
+  if (has('json')) {
+    console.log(JSON.stringify({ ok: failed.length === 0, checks }, null, 1));
+  } else {
+    for (const c of checks) {
+      console.log(`[${c.ok ? 'PASS' : (c.required ? 'FAIL' : 'NOTE')}] ${c.name}: ${c.detail}`);
+      if (!c.ok && c.fix) console.log(`       → ${c.fix}`);
+    }
+    console.log(failed.length === 0 ? '\nAll required checks passed. Nothing was sent.' : `\n${failed.length} required check(s) failed. Nothing was sent.`);
+    console.log('The travel gateway cannot be checked from here: on the tablet, run scripts/rm2-preflight --host <tablet> --endpoint travel-gateway.');
+  }
+  process.exit(failed.length === 0 ? 0 : 1);
+})().catch((err) => { console.error(`textapps-preflight: ${err.stack || err.message}`); process.exit(2); });

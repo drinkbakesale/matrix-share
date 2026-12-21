@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "Sweep::lifecycle",
+      "scenario_and_expected_outcome": "For each trigger independently: initial focus registration after Claude windows already exist, new marker with unchanged surface instance/window, lease expiry then successful re-registration, hello generation reconnect, and extension reload. Create reported windows normal/offside, minimized, maximized/fullscreen; keep an unreported lookalike and focus window. At settled recovery all reported windows are normal at exact current focus outer bounds, unreported/focus topology and geometry unchanged. Repeat with no selection. After completion manually displace one window: duplicate polls and healthy lease renewal must not drag it back; next real recovery must."
+    },
+    {
+      "id": "Sweep::history",
+      "scenario_and_expected_outcome": "Authenticate reports for G1 then G2 from one conversation; clear inventory with unsupported/error/no_group observations, remove live session/registration, restart sidecar reader, and reconnect bridge while the original Chrome groups remain open. Both extant previously reported groups still sweep. Close original representative while a second member remains: group still sweeps. Cover 45 simultaneous groups and more than 10 historical reports from one conversation; none is silently dropped. A never-reported matching title/color/URL group, another browser pairing, and stale IDs that now refer to unrelated groups in a new browser session cause no relocation."
+    },
+    {
+      "id": "Sweep::shared_existing",
+      "scenario_and_expected_outcome": "Two shared Claude source windows each have a reported group and ungrouped/user-group tabs, including pinned and active user tabs. Two eligible user windows have recorded focus history; the older window has a lower/higher ID deliberately inconsistent with recency. Focus most recent user destination, then focus Claude/focus windows. Sweep moves only user tabs into the most recently user-focused eligible destination before any source geometry/focus move. No window/tab creation. All Claude tab IDs/group IDs/window IDs/URLs unchanged. Verify user tab IDs, URLs, pinned flags, relative pinned/unpinned order, active-user winner, pre-existing destination tab order, and second eligible window unchanged. A destination that gained a reported group is no longer eligible."
+    },
+    {
+      "id": "Sweep::shared_fallback",
+      "scenario_and_expected_outcome": "No eligible user window, at least two shared sources. Sweep creates exactly one user-only window, no blank extra tab, no Claude topology change; all user tabs retain identity/content/pinned/order and documented active winner. Duplicate events/retries/reload never create another fallback while that destination survives. Separate case with only pure Claude windows and no user tabs creates zero windows."
+    },
+    {
+      "id": "Sweep::selection_order",
+      "scenario_and_expected_outcome": "Selected B and background A/C start minimized/offside; recovery and concurrently delivered placement commands leave all normal at focus bounds with B focused and last raised. Change selection B to A at an awaited barrier: no stale B effect after supersession. With no selection all sweep. Explicit later documents view may focus the shell but must not minimize Claude windows. Selected group survives representative-tab closure. A shared selected window cannot move before evacuation."
+    },
+    {
+      "id": "Sweep::safety_races",
+      "scenario_and_expected_outcome": "Force barriers at membership, focus and destination reads. Close source/destination; move a tab into a reported group; expire authority; change pairing/generation; introduce duplicate focus URLs; replace registration/selection. Revalidate and do not affect newly ineligible tabs/windows or continue old-epoch effects. Inject one-time tabs.move/windows.update failure: subsequent bounded retry converges without duplicate/missing tabs or fallback windows. Persistent failure terminates bounded work, reports failure (never success), and later recovery can retry. Complete successful sources remain intact. No unhandled promise rejections."
+    },
+    {
+      "id": "Sweep::authority_compat",
+      "scenario_and_expected_outcome": "Forged or tampered signed group/selection/surface fields, wrong browser/generation, expired lease/snapshot, missing/ambiguous focus and revoked pairing yield zero new mutations. Unreported groups never become Claude by URL/title/color. Valid reported group with redirected URL remains eligible. Old server omitting snapshot and unknown versions do not crash or create sweep authority. Existing legacy signed focus/placement authentication and revision ordering remain enforced. Permissions/pinned extension key retained; manifest version differs from 1.5.0."
+    },
+    {
+      "id": "Sweep::new_window",
+      "scenario_and_expected_outcome": "After a settled focus epoch, create a new Claude window and deliver creation/group/report in each delayed ordering. It snaps when authority and group become known, exactly once for successful duplicate events; other windows are not repeatedly moved. Shared new window evacuates user tabs before placement. Retain gate behavior: create only the conversation lifetime first window/group, navigate immediately after tab creation without needing an extra inventory, redirect and closed-tab/group reserved operations resolve, no recovery replacement window."
+    },
+    {
+      "id": "Chromium::existing_destination",
+      "scenario_and_expected_outcome": "Real isolated Chromium, shipped unpacked extension, real local Matrix service and shell registration. Fixture establishes authenticated reported groups in pre-existing windows (including one before Matrix startup), minimized and offside windows, and a shared source with pinned/active user tabs; establishes most recently focused eligible existing user destination. Reset mutation ledger after setup. Open/register focus with B selected: every reported window normal at exact focus bounds, B focused/last raised, user tabs in correct destination with identity/order/pinned/active intact, all Claude identities unchanged, zero application window creation. Include unreported Claude lookalike untouched. Repeat a fresh setup without selection and verify sweep."
+    },
+    {
+      "id": "Chromium::reload",
+      "scenario_and_expected_outcome": "Using real Chromium and shipped extension, after initial convergence displace/minimize Claude windows again, add user tabs to a source using fixture actions, then invoke chrome.runtime.reload and reacquire service worker. Without fresh Claude reports or a new selection gesture, successful registration/claim/reconnect pulls all reported windows to bounds and evacuates user tabs to existing correct destination. Selected B last raised/focused, other windows normal, no extra windows. Record extension version, before/after tab/window snapshots and actual reload/reconnection evidence."
+    },
+    {
+      "id": "Chromium::fallback",
+      "scenario_and_expected_outcome": "Fresh isolated real Chromium fixture with no eligible user destination and at least two shared reported source windows. Open focus: exactly one application-created user destination, all user tabs transferred intact, no orphan blank tab, Claude groups/windows unchanged, exact stack bounds with selected front. Reload and repeat displacement: fallback reused, cumulative creation count remains one. Pure-Claude control case creates zero."
+    },
+    {
+      "id": "Chromium::base_red",
+      "scenario_and_expected_outcome": "Run the same materialized real-Chromium startup/shared/reload scenarios against the exact supplied base (test harness overlays allowed; production source unchanged). Assert at least startup pre-existing geometry failure and shared user-tab evacuation failure, and recovery geometry failure after reload; preserve raw snapshots and traces. Missing dependencies, setup errors, timeouts or unsupported harness-only APIs do not count as expected behavior failures. Harness reports this meta-case passed only when those expected base deficiencies were actually observed."
+    }
+  ]
+}

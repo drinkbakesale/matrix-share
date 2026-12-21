@@ -1,0 +1,297 @@
+#!/usr/bin/env node
+// rm2-install — installs, checks or removes the Matrix e-ink client on a
+// reMarkable 2 over SSH. See docs/RM2_SETUP.md for the exact steps.
+//
+//   rm2-install check     --host H            first-run compatibility report only (changes nothing)
+//   rm2-install install   --host H --url URL  [--travel-url URL --travel-cert FILE --travel-name NAME] [--apps matrix,messages,web] [--orientation landscape|landscape-flipped|portrait] [--input|--no-input]
+//
+// --input turns on laptop control of the tablet (mouse and keyboard from a Mac
+// through Matrix; see docs/RM2_INPUT.md). It is off unless asked for: without
+// it the tablet opens no input stream, draws no pointer and behaves exactly as
+// it did before. The laptop helper is paired separately, on the laptop, and
+// talks to the Mac Studio's Matrix — never to the tablet.
+//   rm2-install remove-app --host H --app messages|web   remove one added app; Matrix and the rest stay
+//   rm2-install activate  --host H            start XOVI for this boot
+//   rm2-install stock     --host H            return to the stock interface now
+//   rm2-install uninstall --host H            remove only what this installer added
+//
+// The SSH host key must already be trusted (StrictHostKeyChecking=yes): connect
+// once by hand and compare the fingerprint before running this.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFileSync, spawnSync } = require('child_process');
+
+const REPO = path.resolve(__dirname, '..');
+const HOME = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const EINK = path.join(HOME, 'eink');
+const args = process.argv.slice(2);
+const cmd = args[0];
+const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
+const given = (name) => args.includes(`--${name}`);
+const SSH = process.env.RM2_SSH || 'ssh';
+const SCP = process.env.RM2_SCP || 'scp';
+const host = opt('host');
+const SSH_OPTS = ['-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
+
+// Temporary files belong to this run only. On the tablet the installer works in one directory that
+// the tablet itself created for it (mktemp), recorded here only once that succeeded; on the Mac in
+// mkdtemp directories. Cleanup removes exactly those paths and nothing else: a /tmp/matrix-rm2 (or
+// anything else) that already exists on the tablet is never read, reused or deleted.
+let remoteStage = null; // e.g. "/tmp/matrix-rm2.Ab3dEf" on the tablet
+const localDirs = [];
+const R = (p) => `"\${RM2_ROOT:-}${p}"`; // RM2_ROOT is empty on a real tablet
+function cleanup() {
+  const stage = remoteStage;
+  remoteStage = null; // cleared first: a failing cleanup must not re-enter itself through die()
+  if (stage) {
+    const r = spawnSync(SSH, [...SSH_OPTS, `root@${host}`, `rm -rf ${R(stage)}`], { encoding: 'utf8' });
+    if (r.error || r.status !== 0) console.error(`rm2-install: WARNING: could not remove the staging directory ${stage} on the tablet; remove it by hand: ssh root@${host} rm -rf ${stage}`);
+  }
+  for (const d of localDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+}
+// The device token issued for this run. Until the install has succeeded it is revoked on every way out,
+// so a failed run never leaves an unused pairing behind. The tablet's working token is never touched.
+let issuedTokenId = null;
+const finish = (code) => {
+  if (code !== 0 && issuedTokenId) { const id = issuedTokenId; issuedTokenId = null; try { revokeToken(id); } catch (err) { console.error(`rm2-install: WARNING: the token issued for this run could not be revoked (${err.message}); revoke it with scripts/matrix-eink revoke ${id}`); } }
+  cleanup();
+  process.exit(code);
+};
+const die = (msg, code = 1) => { console.error(`rm2-install: ${msg}`); finish(code); };
+// macOS tar otherwise adds a "._name" file beside every file and link it packs; they must not reach the tablet.
+const TAR_ENV = { ...process.env, COPYFILE_DISABLE: '1' };
+// The tablet apps this installer knows. Matrix carries the shared client binary, so it is always installed.
+const APP_IDS = { matrix: 'matrix-rm2', messages: 'matrix-messages', web: 'matrix-web' };
+function wantedApps() {
+  const names = String(opt('apps', 'matrix,messages,web')).split(',').map((n) => n.trim()).filter(Boolean);
+  for (const n of names) if (!APP_IDS[n]) die(`--apps: unknown app "${n}" (matrix, messages, web)`, 2);
+  if (!names.includes('matrix')) names.unshift('matrix');
+  return [...new Set(names)];
+}
+const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+function ssh(remote, { allowFail = false } = {}) {
+  const r = spawnSync(SSH, [...SSH_OPTS, `root@${host}`, remote], { encoding: 'utf8' });
+  if (r.error) die(`cannot run ssh: ${r.error.message}`);
+  if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No .* host key is known/i.test(r.stderr)) {
+    die(`the tablet's SSH host key is not trusted. Run "ssh root@${host}" once by hand, compare the fingerprint it shows, accept it, then run this again.\n${r.stderr.trim()}`);
+  }
+  if (r.status !== 0 && !allowFail) die(`remote step failed (exit ${r.status}):\n${(r.stderr || r.stdout).trim()}`);
+  return r;
+}
+
+function scp(local, remotePath) {
+  const r = spawnSync(SCP, [...SSH_OPTS, '-q', local, `root@${host}:${remotePath}`], { encoding: 'utf8' });
+  if (r.error) die(`cannot run scp: ${r.error.message}`);
+  if (r.status !== 0) die(`transfer failed (exit ${r.status}): ${r.stderr.trim()}`);
+}
+
+const device = (sub) => `sh ${R(`${remoteStage}/matrix-rm2/device.sh`)} ${sub}`;
+
+function buildBinary() {
+  if (opt('binary')) return opt('binary');
+  const r = spawnSync(path.join(REPO, 'scripts', 'rm2-build'), ['arm'], { encoding: 'utf8' });
+  if (r.status !== 0) die(`building the ARM client failed:\n${r.stderr}`);
+  const bin = r.stdout.trim().split('\n').pop();
+  const head = fs.readFileSync(bin).subarray(0, 20);
+  // ELF, 32-bit, little-endian, machine = ARM (0x28)
+  if (!(head[0] === 0x7f && head[4] === 1 && head[5] === 1 && head.readUInt16LE(18) === 0x28)) die('the built client is not a 32-bit ARM ELF binary');
+  return bin;
+}
+
+function verifiedDeps() {
+  // RM2_DEPS_MANIFEST replaces the pinned manifest (used by the sandbox tests, which cannot ship the real artifacts).
+  const manifest = JSON.parse(fs.readFileSync(process.env.RM2_DEPS_MANIFEST || path.join(REPO, 'rm2', 'DEPENDENCIES.json'), 'utf8'));
+  const dir = opt('deps-dir', process.env.MATRIX_RM2_DEPS || path.join(EINK, 'rm2-deps'));
+  const out = {};
+  for (const a of manifest.artifacts) {
+    const file = path.join(dir, a.file);
+    if (!fs.existsSync(file)) die(`pinned dependency ${a.file} is not in ${dir}. Run scripts/rm2-fetch-deps first (needs internet once).`);
+    const got = sha(file);
+    if (got !== a.sha256) die(`checksum mismatch for ${a.file}: expected ${a.sha256}, found ${got}. Refusing to install it; delete the file and run scripts/rm2-fetch-deps.`);
+    out[a.id] = file;
+  }
+  return out;
+}
+
+function clientConfig() {
+  const { createStore } = require(path.join(REPO, 'server/lib/eink/store'));
+  const { createAuth } = require(path.join(REPO, 'server/lib/eink/auth'));
+  const url = opt('url');
+  if (!url || !/^https:\/\//.test(url)) die('--url https://<mac-lan-address>:7779 is required (the home LAN endpoint)');
+  const tls = spawnSync(process.execPath, [path.join(REPO, 'scripts', 'matrix-eink'), 'setup-tls', '--json'], { encoding: 'utf8', env: process.env });
+  if (tls.status !== 0) die(`could not prepare the LAN certificate: ${tls.stderr}`);
+  const pin = JSON.parse(tls.stdout);
+  const endpoints = [{ name: 'home-lan', url, cert_pem: pin.cert_pem, server_name: pin.server_name, pin_sha256: pin.pin_sha256 }];
+  if (opt('travel-url')) {
+    const certFile = opt('travel-cert');
+    if (!certFile) die('--travel-cert <gateway certificate PEM> is required with --travel-url');
+    const pem = fs.readFileSync(certFile, 'utf8');
+    endpoints.push({ name: 'travel-gateway', url: opt('travel-url'), cert_pem: pem, server_name: opt('travel-name', ''), pin_sha256: crypto.createHash('sha256').update(new crypto.X509Certificate(pem).raw).digest('hex') });
+  }
+  const token = createAuth({ store: createStore({ dir: EINK }) }).issueToken('device', { label: `rm2 ${host}` });
+  issuedTokenId = token.id;
+  // The hash is what a gateway on a public address is started with (--token-sha256); it is not the token.
+  // The sessions app is held sideways unless asked otherwise; Messages and Web are always upright.
+  const orientation = opt('orientation', 'landscape');
+  if (!['landscape', 'landscape-flipped', 'portrait'].includes(orientation)) die('--orientation must be landscape (top edge of the tablet on the right), landscape-flipped (top edge on the left) or portrait');
+  if (given('input') && given('no-input')) die('--input and --no-input contradict each other', 2);
+  // Laptop control is recorded in the configuration every app reads, so the
+  // tablet always knows whether it was asked for. Off unless --input: an
+  // installation that did not ask for it opens no input stream at all.
+  const input = { enabled: given('input') };
+  return { config: { endpoints, token: token.token, display: { orientation }, input }, tokenId: token.id, tokenSha256: endpoints.length > 1 ? crypto.createHash('sha256').update(token.token).digest('hex') : null, input };
+}
+
+function revokeToken(id) {
+  const { createStore } = require(path.join(REPO, 'server/lib/eink/store'));
+  const { createAuth } = require(path.join(REPO, 'server/lib/eink/auth'));
+  createAuth({ store: createStore({ dir: EINK }) }).revoke(id);
+}
+
+function stage(binary, deps, config) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-rm2-stage-'));
+  localDirs.push(dir);
+  const root = path.join(dir, 'matrix-rm2');
+  fs.mkdirSync(root, { recursive: true });
+  execFileSync('tar', ['xzf', deps['xovi-bundle'], '-C', root]); // -> root/xovi/...
+  execFileSync('tar', ['xzf', deps.appload, '-C', root, 'appload.so']);
+  fs.copyFileSync(binary, path.join(root, 'matrix-rm2')); // the staged client, for the first-run check
+  fs.chmodSync(path.join(root, 'matrix-rm2'), 0o755);
+  fs.copyFileSync(path.join(REPO, 'rm2', 'app', 'device.sh'), path.join(root, 'device.sh'));
+  // One folder per AppLoad entry. Matrix holds the client; Messages and Web hold a launcher that starts it in their mode.
+  const ids = wantedApps().map((n) => APP_IDS[n]);
+  for (const id of ids) {
+    const dir = path.join(root, 'apps', id);
+    fs.mkdirSync(dir, { recursive: true });
+    if (id === 'matrix-rm2') {
+      fs.copyFileSync(binary, path.join(dir, 'matrix-rm2'));
+      for (const f of ['launch.sh', 'external.manifest.json']) fs.copyFileSync(path.join(REPO, 'rm2', 'app', f), path.join(dir, f));
+      fs.copyFileSync(path.join(REPO, 'server', 'public', 'icon-192.png'), path.join(dir, 'icon.png'));
+    } else {
+      const src = path.join(REPO, 'rm2', 'app', id.replace('matrix-', ''));
+      fs.copyFileSync(path.join(REPO, 'rm2', 'app', 'textapp-launch.sh'), path.join(dir, 'launch.sh'));
+      for (const f of ['external.manifest.json', 'icon.png']) fs.copyFileSync(path.join(src, f), path.join(dir, f));
+    }
+  }
+  if (config) {
+    // Each app reads its own configuration file; all three hold this tablet's one pairing.
+    fs.mkdirSync(path.join(root, 'config'));
+    for (const id of ids) fs.writeFileSync(path.join(root, 'config', `${id}.json`), JSON.stringify(config, null, 1), { mode: 0o600 });
+    fs.writeFileSync(path.join(root, 'apps.txt'), ids.join('\n') + '\n');
+  }
+  const sums = [];
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => {
+    const p = path.join(d, e.name);
+    if (e.isDirectory()) walk(p); else if (e.isFile()) sums.push(`${sha(p)} ${path.relative(root, p)}`);
+  });
+  walk(root);
+  fs.writeFileSync(path.join(root, 'SHA256SUMS'), sums.join('\n') + '\n');
+  const tarball = path.join(dir, 'stage.tar');
+  execFileSync('tar', ['cf', tarball, '-C', dir, 'matrix-rm2'], { env: TAR_ENV });
+  return { dir, tarball };
+}
+
+function upload(tarball) {
+  // The tablet creates a new, private directory with a name nothing else has; it deletes nothing.
+  const r = ssh('umask 077 && d=$(mktemp -d "${RM2_ROOT:-}/tmp/matrix-rm2.XXXXXX") && echo "${d##*/}"');
+  const name = r.stdout.trim().split('\n').pop();
+  if (!/^matrix-rm2\.[A-Za-z0-9]{6}$/.test(name)) die(`the tablet did not create a staging directory (it answered ${JSON.stringify(r.stdout.trim())}); nothing was changed`);
+  remoteStage = `/tmp/${name}`;
+  scp(tarball, `${remoteStage}/stage.tar`);
+  ssh(`tar xf ${R(`${remoteStage}/stage.tar`)} -C ${R(remoteStage)} && rm -f ${R(`${remoteStage}/stage.tar`)}`);
+}
+
+// Runs the first-run check on the tablet and reports it on the Mac. For an
+// unsupported tablet it also writes the diagnostic PDF for USB import.
+function check() {
+  const r = ssh(device('check'), { allowFail: true });
+  let rep;
+  try { rep = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {
+    die(`the first-run check did not produce a report (exit ${r.status}):\n${(r.stderr || r.stdout).trim()}`);
+  }
+  console.log(`Tablet model: ${rep.model || '(not readable)'}`);
+  console.log(`Tablet software version: ${rep.version || '(not readable)'}`);
+  for (const c of rep.checks) console.log(`  [${c.ok ? 'PASS' : 'FAIL'}] ${c.name}: ${c.detail}`);
+  return rep;
+}
+
+function refusePdf(rep) {
+  const out = opt('report-dir', process.cwd());
+  const json = path.join(out, 'matrix-rm2-diagnostic.json');
+  const pdf = path.join(out, 'matrix-rm2-diagnostic.pdf');
+  fs.writeFileSync(json, JSON.stringify(rep));
+  const host = spawnSync(path.join(REPO, 'scripts', 'rm2-build'), ['host'], { encoding: 'utf8' });
+  if (host.status !== 0) die(`cannot build the host tool for the diagnostic PDF: ${host.stderr}`);
+  const r = spawnSync(host.stdout.trim().split('\n').pop(), ['firstrun', '--from', json, '--pdf', pdf], { encoding: 'utf8' });
+  if (!fs.existsSync(pdf)) die(`could not write the diagnostic PDF: ${r.stderr}`);
+  console.error(`\nNOT SUPPORTED: ${rep.reason}`);
+  console.error(`Nothing was installed or changed on the tablet.`);
+  console.error(`To see this report on the tablet itself: connect it by USB, open http://10.11.99.1 on the Mac (enable "USB web interface" in the tablet's Storage settings), and drop ${pdf} onto the page. That import is a manual step and has NOT been done.`);
+}
+
+if (!['check', 'install', 'activate', 'stock', 'remove-app', 'uninstall'].includes(cmd)) die('usage: rm2-install <check|install|activate|stock|remove-app|uninstall> --host <tablet address> [options]', 2);
+if (!host) die('--host <tablet address> is required (10.11.99.1 over USB)', 2);
+
+if (cmd === 'check' || cmd === 'install') {
+  const binary = buildBinary();
+  const deps = verifiedDeps();
+  const made = cmd === 'install' ? clientConfig() : { config: null };
+  const st = stage(binary, deps, made.config);
+  upload(st.tarball);
+  let rep = check();
+  // Model/version problems stop everything before any change. A missing display
+  // stack (code 7) is expected before the first install.
+  if (!rep.supported && rep.code !== 7) {
+    if (made.tokenId) revokeToken(made.tokenId); // the device token never reached the tablet
+    refusePdf(rep);
+    finish(rep.code);
+  }
+  if (cmd === 'check') finish(rep.code);
+  const r = ssh(device('install'), { allowFail: true });
+  process.stdout.write(r.stdout);
+  if (r.status !== 0) {
+    revokeToken(made.tokenId); // the token never reached a working install
+    die(`install failed and was rolled back; the tablet is as it was before.\n${r.stderr.trim()}`);
+  }
+  issuedTokenId = null; // the tablet now holds it
+  console.log('\nInstalled. Next steps:');
+  console.log(`  1. One time per software version, build the XOVI hashtable (interactive; asks for the tablet passcode):\n       ssh -t root@${host} /home/root/xovi/rebuild_hashtable`);
+  console.log(`  2. Start it for this boot:   scripts/rm2-install activate --host ${host}`);
+  console.log('  3. On the tablet open AppLoad and tap Matrix. The first-run report appears; tap the screen to confirm touch.');
+  const added = wantedApps().filter((n) => n !== 'matrix');
+  if (added.length) console.log(`     ${added.map((n) => n[0].toUpperCase() + n.slice(1)).join(' and ')} ${added.length > 1 ? 'are' : 'is'} beside it in AppLoad (Mac setup: scripts/textapps-setup).`);
+  if (made.input.enabled) {
+    console.log('\nLaptop control (mouse and keyboard from a Mac) is ON for this tablet.');
+    console.log('  Pair the laptop helper next, on the laptop, against the Mac Studio:');
+    console.log('    scripts/matrix-eink token input --device <device-token-id>   (on the Mac Studio)');
+    console.log('    scripts/rm2-control-install install --relay <studio Matrix url> --device <device-token-id> --pair-token-file <file>');
+    console.log('  See docs/RM2_INPUT.md. Nothing was paired or granted by this install.');
+  } else {
+    console.log('\nLaptop control is OFF for this tablet (install again with --input to turn it on; see docs/RM2_INPUT.md).');
+  }
+
+  if (made.tokenSha256) console.log(`\nTravel gateway on an internet server: start it with\n  --public --token-sha256 ${made.tokenSha256}\n(this tablet's token only; installing again issues a new token and a new value).`);
+  finish(0);
+} else {
+  // activate/stock/remove-app/uninstall need device.sh on the tablet: send just the script.
+  let sub = cmd;
+  if (cmd === 'remove-app') {
+    const name = opt('app');
+    if (!APP_IDS[name] || name === 'matrix') die('--app messages or --app web is required (the Matrix sessions app is removed only by uninstall)', 2);
+    sub = `remove-app ${APP_IDS[name]}`;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-rm2-ctl-'));
+  localDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'matrix-rm2'));
+  fs.copyFileSync(path.join(REPO, 'rm2', 'app', 'device.sh'), path.join(dir, 'matrix-rm2', 'device.sh'));
+  const tarball = path.join(dir, 'stage.tar');
+  execFileSync('tar', ['cf', tarball, '-C', dir, 'matrix-rm2'], { env: TAR_ENV });
+  upload(tarball);
+  const r = ssh(device(sub), { allowFail: true });
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  finish(r.status);
+}

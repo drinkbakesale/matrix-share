@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "policy_version": "2026-09-16.conservative-recovery-1",
+  "routine_auto_accept": false,
+  "routine_review_before_mandatory_astra": false,
+  "audit": {"rate_percent": 10, "salt": "CHANGE-ME-per-installation-audit-salt"},
+  "mandatory_astra_risk_tags": [
+    "prompt", "semantic", "model_decision", "ranking", "eligibility", "evaluation", "architecture",
+    "public_interface", "data_migration", "security", "billing", "destructive", "controller_routing",
+    "test_configuration", "dependency_change"
+  ],
+  "path_rules": [
+    {"glob": "**/prompts/**", "risk_tags": ["prompt"]},
+    {"glob": "**/*prompt*", "risk_tags": ["prompt"]},
+    {"glob": "**/migrations/**", "risk_tags": ["data_migration"]},
+    {"glob": "**/*.sql", "risk_tags": ["data_migration"]},
+    {"glob": "**/auth/**", "risk_tags": ["security"]},
+    {"glob": "**/billing/**", "risk_tags": ["billing"]},
+    {"glob": "**/eval*/**", "risk_tags": ["evaluation"]},
+    {"glob": "**/labels/**", "risk_tags": ["evaluation"]},
+    {"glob": "**/conftest.py", "risk_tags": ["test_configuration"]},
+    {"glob": "pytest.ini", "risk_tags": ["test_configuration"]},
+    {"glob": "tox.ini", "risk_tags": ["test_configuration"]},
+    {"glob": "setup.cfg", "risk_tags": ["test_configuration"]},
+    {"glob": "pyproject.toml", "risk_tags": ["dependency_change", "test_configuration"]},
+    {"glob": "package.json", "risk_tags": ["dependency_change"]},
+    {"glob": "**/requirements*.txt", "risk_tags": ["dependency_change"]},
+    {"glob": "**/*.lock", "risk_tags": ["dependency_change"]},
+    {"glob": ".github/**", "risk_tags": ["controller_routing"]},
+    {"glob": "**/.buildctl/**", "risk_tags": ["controller_routing"]}
+  ],
+  "content_rules": [
+    {"pattern": "(?i)\\b(system_prompt|prompt_template|few[_-]?shot|chat\\.completions|messages\\.create|llm|openai|anthropic)\\b", "risk_tags": ["prompt", "model_decision"]},
+    {"pattern": "(?i)\\b(eligib\\w*|rank(ing|er|ed)?|threshold\\w*|polarity|negation|qualifier\\w*|attribution|hedg\\w*)\\b", "risk_tags": ["semantic"]},
+    {"pattern": "(?i)\\b(migrat\\w*|alter\\s+table|drop\\s+table|create\\s+table)\\b", "risk_tags": ["data_migration"]},
+    {"pattern": "(?i)\\b(password|secret|credential\\w*|authori[sz]\\w*|authenticat\\w*|permission\\w*)\\b", "risk_tags": ["security"]},
+    {"pattern": "(?i)\\b(billing|invoice|payment|charge)\\b", "risk_tags": ["billing"]},
+    {"pattern": "(?i)(rmtree|os\\.remove|\\.unlink\\(|rm\\s+-rf|DELETE\\s+FROM|TRUNCATE)", "risk_tags": ["destructive"]},
+    {"pattern": "(?i)\\b(routine_auto_accept|reviewer_certification|audit_rate)\\b", "risk_tags": ["controller_routing"]}
+  ],
+  "routine_path_globs": [
+    "**/*.py", "**/*.md", "**/*.txt", "**/*.js", "**/*.ts", "**/*.tsx", "**/*.json", "**/*.toml",
+    "**/*.yaml", "**/*.yml", "**/*.css", "**/*.html", "**/*.go", "**/*.rs", "**/*.sh"
+  ],
+  "candidate_files": {
+    "exclude_globs": [
+      ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "*.p12", "*.log", "*.sqlite", "*.sqlite3", "*.db",
+      "__pycache__/**", "*.pyc", ".venv/**", "node_modules/**", "dist/**", "build/**", ".pytest_cache/**", ".DS_Store"
+    ],
+    "unlisted_untracked": "block"
+  },
+  "repair_limits": {"builder_repairs_between_reviews": 2, "review_repair_rounds": 2, "astra_diagnostics": 1},
+  "budget": {"max_calls": 24, "max_wall_seconds": 28800, "reserve_tokens_per_call": 200000, "max_tokens": null, "alert_tokens": 50000000},
+  "environment_profiles": {
+    "local": {"available": true, "python": "python3", "network": false, "env_passthrough": ["PATH", "HOME", "LANG", "LC_ALL"]},
+    "live_benchmark": {"available": false, "python": "python3", "network": true, "env_passthrough": ["PATH", "HOME", "LANG"]}
+  },
+  "dependency_files": ["requirements*.txt", "uv.lock", "poetry.lock", "Pipfile.lock", "pyproject.toml", "package-lock.json", "pnpm-lock.yaml"],
+  "evidence": {"preview_bytes": 4000, "architecture_excerpt_chars": 16000},
+  "recovery": {
+    "enabled": true,
+    "max_failed_cycles": 3,
+    "micro_repairs_before_astra": 2,
+    "deterministic_retries": 1,
+    "actions_per_cycle": 8,
+    "builder_attempts_per_cycle": 2,
+    "plan_corrections_per_cycle": 1,
+    "budget": {"normal_calls": 24, "reserved_calls": 24, "calls_per_cycle": 8,
+               "max_active_seconds": 28800, "max_lifetime_seconds": 604800},
+    "dependency_wait": {"initial_seconds": 60, "max_seconds": 3600, "max_probes": 48},
+    "authorizations": [],
+    "maintenance": {"max_depth": 1}
+  },
+  "environment": {},
+  "convergence": {"max_repair_rounds": 2},
+  "builder": {"resume_across_rounds": false},
+  "acceptance_readiness": {"test_first": false},
+  "parallel_build": {"enabled": false, "max_units": 3, "min_units": 3, "min_benefit_percent": 20,
+                     "min_benefit_minutes": 15}
+}

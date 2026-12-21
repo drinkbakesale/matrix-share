@@ -1,0 +1,75 @@
+#!/bin/sh
+# rm2-control-build — builds the macOS laptop helper. Usage: rm2-control-build host
+# (prints the Mach-O binary path as its last line of stdout).
+#
+# Offline and reproducible: the Swift package has no dependencies, so SwiftPM
+# never resolves or fetches anything, and the build uses the installed macOS
+# SDK and system frameworks only. No signing identity is needed; see
+# docs/RM2_INPUT.md for the TCC grants the installed app bundle needs.
+#
+# The output is cached by a hash of the helper sources, so an unchanged tree is
+# never rebuilt (the Swift toolchain is not even started).
+set -eu
+here="$(cd "$(dirname "$0")/.." && pwd)"
+pkg="$here/macos/rm2-control"
+target="${1:-host}"
+case "$target" in
+  host) : ;;
+  *) echo "rm2-control-build: unknown target $target (only 'host' — the helper runs on the Mac)" >&2
+     exit 2 ;;
+esac
+
+out="${RM2_CONTROL_BUILD_DIR:-${TMPDIR:-/tmp}/rm2-control-build}"
+[ -d "$out" ] || mkdir -p "$out"
+
+# Source key: the names and contents of every file that goes into the binary,
+# including anything nested under Sources, so a new file or a rename rebuilds.
+cd "$pkg"
+list="$(find Package.swift VERSION Sources -type f | LC_ALL=C sort)"
+key="$( { printf '%s\n' "$list"; printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 cat; } \
+        | shasum -a 256 )"
+key="${key%% *}"
+bin="$out/rm2-control-$key"
+if [ -x "$bin" ]; then
+  echo "$bin"
+  exit 0
+fi
+
+command -v swift >/dev/null 2>&1 || {
+  echo "rm2-control-build: the Swift toolchain is required (xcode-select --install)" >&2
+  exit 3
+}
+sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
+[ -n "$sdk" ] || {
+  echo "rm2-control-build: no installed macOS SDK was found (xcode-select --install)" >&2
+  exit 3
+}
+echo "rm2-control-build: SDK $sdk" >&2
+
+scratch="$out/scratch"
+cache="$out/cache"
+mkdir -p "$scratch" "$cache"
+
+# --disable-sandbox is not used: the package has no plugins or build tools.
+# -Onone is not used either; the helper is built for release so the event-tap
+# callback is as cheap as it is in production.
+swift build \
+  --package-path "$pkg" \
+  --configuration release \
+  --scratch-path "$scratch" \
+  --cache-path "$cache" \
+  --disable-automatic-resolution \
+  --product rm2-control >&2
+
+bindir="$(swift build --package-path "$pkg" --configuration release \
+           --scratch-path "$scratch" --cache-path "$cache" \
+           --disable-automatic-resolution --product rm2-control \
+           --show-bin-path 2>/dev/null | tail -1)"
+built="$bindir/rm2-control"
+[ -x "$built" ] || { echo "rm2-control-build: $built was not produced" >&2; exit 4; }
+
+tmp="$bin.$$.tmp"
+cp "$built" "$tmp"
+chmod 755 "$tmp"
+mv "$tmp" "$bin"
+echo "$bin"

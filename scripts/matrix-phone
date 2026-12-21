@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# matrix phone: publish Matrix to your own tailnet over HTTPS and print the address plus a pairing code.
+# Works whether Tailscale came from Homebrew (CLI on PATH) or the Mac app (CLI inside the app bundle).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MATRIX_HOME="${MATRIX_HOME:-$HOME/.matrix}"
+[[ -z "${MATRIX_PORT:-}" && -f "${MATRIX_HOME:-$HOME/.matrix}/env" ]] && . "${MATRIX_HOME:-$HOME/.matrix}/env" && export MATRIX_PORT
+PORT="${MATRIX_PORT:-7778}"
+BOLD='\033[1m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+
+TS="${TAILSCALE_BIN:-}"
+if [[ -z "$TS" ]]; then
+  if command -v tailscale >/dev/null 2>&1; then TS="$(command -v tailscale)"
+  elif [[ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+  fi
+fi
+if [[ -z "$TS" ]]; then
+  echo "Tailscale is not installed. Install it (brew install --cask tailscale-app), open it, sign in, then run: matrix phone" >&2; exit 1
+fi
+
+STATUS="$("$TS" status --json 2>/dev/null)" || STATUS=""
+STATE="$(printf '%s' "$STATUS" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).BackendState||"")}catch{console.log("")}})')"
+if [[ "$STATE" != "Running" ]]; then
+  echo -e "${YELLOW}Tailscale is not signed in and running (state: ${STATE:-unknown}).${NC} Open the Tailscale app, sign in, then run: matrix phone" >&2; exit 1
+fi
+
+# Not captured: if Tailscale needs a one-time approval it prints a link and waits, and the person must see it.
+echo "Publishing Matrix on your tailnet. If Tailscale shows a link below, open it and approve, then come back here."
+if ! perl -e 'alarm 120; exec @ARGV' "$TS" serve --bg "$PORT"; then
+  echo "" >&2
+  echo "tailscale serve did not finish. If it asked you to visit a link, approve it and run:  matrix phone" >&2
+  echo "If it says HTTPS is not enabled, turn on HTTPS Certificates in the Tailscale admin console (DNS page, https://login.tailscale.com/admin/dns), then run matrix phone again." >&2
+  exit 1
+fi
+
+NAME="$(printf '%s' "$STATUS" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log((JSON.parse(s).Self.DNSName||"").replace(/\.$/,""))}catch{console.log("")}})')"
+[[ -n "$NAME" ]] || { echo "Could not read this Mac's Tailscale name." >&2; exit 1; }
+
+echo ""
+echo -e "${GREEN}${BOLD}Matrix is published on your tailnet.${NC}"
+echo ""
+echo -e "  1. On your phone: install Tailscale and sign in with the ${BOLD}same account${NC}."
+echo -e "  2. Open  ${BOLD}https://$NAME/${NC}  in Safari (or Chrome)."
+echo -e "  3. Type this code on the phone's \"Pair this device\" screen:"
+echo ""
+"$HERE/matrix-pair" code
+echo ""
+echo "  4. Optional: Share > Add to Home Screen, then open Matrix from the home screen and enable alerts."
+echo "     (The home-screen app pairs separately: run  matrix pair  again and enter the new code in the app.)"

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual companion spike</title>
+<style>
+  body { font: 14px/1.4 -apple-system, system-ui, sans-serif; margin: 16px; color: #111; background: #fff; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .note { color: #555; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  .item { border: 1px solid #ccc; border-radius: 6px; padding: 8px; margin: 6px 0; }
+  .state { color: #333; font-style: italic; }
+  iframe { width: 100%; height: 360px; border: 1px solid #999; margin-top: 8px; }
+  button { font: inherit; padding: 4px 10px; }
+</style>
+</head>
+<body>
+<h1>Visual companion: security and transport spike</h1>
+<p class="note">Test surface only. Not the companion window. Paste the pairing code the launcher printed; it is kept in this page's memory only.</p>
+<form id="pair" class="row">
+  <label>Pairing code <input id="code" type="password" autocomplete="off" size="40"></label>
+  <button type="submit">Pair</button>
+  <span id="pair-state" class="state">Not paired</span>
+</form>
+<h2>Registered local outputs</h2>
+<div id="outputs"></div>
+<h2>External sites</h2>
+<div id="sites"></div>
+<h2>Viewer</h2>
+<p id="viewer-state" class="state">Nothing shown.</p>
+<iframe id="viewer" title="Preview" referrerpolicy="no-referrer"></iframe>
+<script src="/demo.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// matrix-access - the per-project access record every Matrix session sees at startup (docs/spec-session-windows.md).
+// Metadata only: site, account NAME, automation-runner credential id. Never a password, token, cookie or code.
+//
+//   matrix-access record  [--project <name>] --site <origin> --account <name> [--credential <id>] [--note <text>]
+//   matrix-access forget  [--project <name>] --site <origin>
+//   matrix-access note    [--project <name>] <text>
+//   matrix-access sync    [--project <name>]        import automation-runner credential metadata for the project
+//   matrix-access show    [--project <name>] [--json]
+//
+// --project defaults to the git top-level folder name of the current directory.
+const A = require('../server/lib/project-access');
+
+const flag = (args, name) => { const i = args.indexOf(`--${name}`); return i === -1 ? undefined : args[i + 1]; };
+const VALUED = new Set(['--project', '--site', '--account', '--credential', '--note']);
+
+function main(argv) {
+  const [cmd, ...args] = argv;
+  const project = flag(args, 'project') || A.projectOf(process.cwd());
+  if (!project) throw new Error('could not tell which project this is; pass --project <name>');
+  const positional = args.filter((a, i) => !a.startsWith('--') && !VALUED.has(args[i - 1]));
+  if (cmd === 'record') {
+    const site = flag(args, 'site'); const account = flag(args, 'account');
+    if (!site || !account) throw new Error('record needs --site and --account');
+    const credentialId = flag(args, 'credential') || null;
+    const r = A.recordSite(project, { site, account, credentialId, method: credentialId ? 'automation-runner' : 'chrome-session', note: flag(args, 'note') || null });
+    console.log(`recorded for ${project}: ${r.row.origin} as ${r.row.account}`);
+  } else if (cmd === 'forget') {
+    const site = flag(args, 'site'); if (!site) throw new Error('forget needs --site');
+    console.log(`removed ${A.forgetSite(project, site)} entries for ${project}`);
+  } else if (cmd === 'note') {
+    if (!positional.length) throw new Error('note needs text');
+    A.addNote(project, positional.join(' ')); console.log(`note added for ${project}`);
+  } else if (cmd === 'sync') {
+    console.log(`imported ${A.syncCredentials(project)} automation-runner credential(s) for ${project}`);
+  } else if (cmd === 'show' || cmd === undefined) {
+    if (args.includes('--json')) console.log(JSON.stringify(A.read(project), null, 2));
+    else console.log(A.sessionText(project));
+  } else throw new Error(`unknown command: ${cmd}`);
+}
+
+try { main(process.argv.slice(2)); } catch (e) { process.stderr.write(`matrix-access: ${e.message}\n`); process.exit(1); }

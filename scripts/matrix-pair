@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+'use strict';
+// Run on the Mac that runs Matrix.
+//   matrix-pair               print a one-time code for a new phone or laptop
+//   matrix-pair devices       list paired devices
+//   matrix-pair unpair <id>   remove one (or --all)
+
+const os = require('os');
+const path = require('path');
+const { issueCode, listDevices, removeDevice } = require('../server/lib/device-auth');
+
+const home = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const [command = 'code', arg] = process.argv.slice(2);
+
+if (command === 'code') {
+  console.log(`\n  Pairing code:  ${issueCode(home)}\n\n  Open Matrix on the other device and enter it. It works once, for 10 minutes.\n`);
+} else if (command === 'devices') {
+  const devices = listDevices(home);
+  if (!devices.length) console.log('No paired devices.');
+  for (const d of devices) console.log(`${d.id}  ${d.createdAt.slice(0, 10)}  ${d.name}`);
+} else if (command === 'unpair' && arg) {
+  const removed = removeDevice(home, arg);
+  console.log(removed ? `Removed ${removed} device(s).` : `No device ${arg}.`);
+  process.exitCode = removed ? 0 : 1;
+} else {
+  console.error('usage: matrix-pair [code | devices | unpair <id|--all>]');
+  process.exitCode = 64;
+}

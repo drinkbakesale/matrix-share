@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// visual-pair - local operator commands for the visual registry's credentials.
+//
+//   visual-pair issue --perms read,write [--projects all|<id>,<id>] [--sessions <incarnation>,..] [--ttl 300] [--label text]
+//       Prints a single-use pairing code (default 5 min, max 10 min). Redeem it with
+//       POST /api/visual/v1/pair {"code": "..."} from a trusted browser origin or this machine.
+//   visual-pair producer [--projects all|<id>,..] [--port 7778]
+//       Issues a visual:produce code, redeems it against the local Matrix and stores the token in
+//       $MATRIX_HOME/visual/producer-token (0600) for hooks/matrix-visual-evidence.js.
+//   visual-pair revoke <capability-id>
+//       Revokes a capability; open streams using it close within one heartbeat.
+//
+// Codes and tokens are never written to logs. Issuance has no network route.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { issueCode, requestRevoke } = require('../server/lib/visual/auth');
+
+const HOME = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const VISUAL = path.join(HOME, 'visual');
+
+function flag(args, name, fallback) {
+  const i = args.indexOf(`--${name}`);
+  return i === -1 ? fallback : args[i + 1];
+}
+
+function perms(list) {
+  return String(list || '').split(',').map(s => s.trim()).filter(Boolean).map(p => (p.startsWith('visual:') ? p : `visual:${p}`));
+}
+
+function projects(value) {
+  if (!value || value === 'all') return '*';
+  return value.split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function redeemLocally(code, port) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify({ code });
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/visual/v1/pair', method: 'POST', timeout: 5000,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (res) => {
+      let body = '';
+      res.on('data', d => { body += d; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(body); } catch { /* reported below */ }
+        if (res.statusCode === 201 && json && json.token) resolve(json);
+        else reject(new Error(`pairing refused (${res.statusCode} ${json && json.error ? json.error.code : ''})`));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Matrix did not answer')));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+async function main(argv) {
+  const [cmd, ...args] = argv;
+  if (cmd === 'issue') {
+    const { code, expiresAt } = issueCode(VISUAL, {
+      perms: perms(flag(args, 'perms', 'read')), projects: projects(flag(args, 'projects')),
+      sessions: flag(args, 'sessions') ? flag(args, 'sessions').split(',') : null,
+      ttlMs: (Number(flag(args, 'ttl', 300)) || 300) * 1000, label: flag(args, 'label', ''),
+    });
+    process.stdout.write(`${code}\nexpires ${new Date(expiresAt).toISOString()}\n`);
+    return 0;
+  }
+  if (cmd === 'producer') {
+    const port = Number(flag(args, 'port', process.env.MATRIX_PORT || 7778));
+    const { code } = issueCode(VISUAL, { perms: ['visual:produce'], projects: projects(flag(args, 'projects')), label: 'producer', ttlMs: 60000 });
+    const res = await redeemLocally(code, port);
+    const file = path.join(VISUAL, 'producer-token');
+    fs.writeFileSync(file, `${res.token}\n`, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+    process.stdout.write(`producer capability ${res.capability.id} stored in ${file}\n`);
+    return 0;
+  }
+  if (cmd === 'revoke') {
+    requestRevoke(VISUAL, args[0]);
+    process.stdout.write(`revocation of ${args[0]} queued; applied on the next authenticated request\n`);
+    return 0;
+  }
+  process.stderr.write('usage: visual-pair issue|producer|revoke (see the header of this file)\n');
+  return 2;
+}
+
+main(process.argv.slice(2)).then(code => process.exit(code), (err) => {
+  process.stderr.write(`visual-pair: ${err.message}\n`);
+  process.exit(1);
+});

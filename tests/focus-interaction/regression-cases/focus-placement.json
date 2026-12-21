@@ -1,0 +1,45 @@
+{
+  "fixture_boundary": "Synthetic sessions, credentials and URLs; isolated homes/profiles; no Claude account or live user browser. All cases must execute actual production modules; only external Chrome/tmux boundaries may be doubled.",
+  "cases": [
+    {
+      "id": "Placement::place_and_switch",
+      "scenario_and_expected_outcome": "Seed companion C bounds left=-1440, top=40, width=1200, height=820; A and B each have a separate verified controlled group/window. Select A via desktop selection and settle: A normal at C bounds and focused, B minimized, C remains open. Select B: B restored at C bounds/focused and A minimized. Snapshot every tab id/windowId/groupId/URL before and after: unchanged, and no create/remove/move/group/ungroup/navigation calls. Repeat with A initially minimized, maximized and fullscreen; normalize before geometry updates. Double rejects illegal state/geometry combinations."
+    },
+    {
+      "id": "Placement::ownership",
+      "scenario_and_expected_outcome": "Add personal P, desktop D and unrelated U with same title/URL as A; they must remain unchanged. Recycle a recorded tab id with wrong group or URL and attempt placement/tucking: no effect on that window. Put a foreign tab or another session group in a tuck candidate window: do not minimize it, report unsafe shared ownership. Selected window is never tucked even if duplicate inventory candidates resolve to it. No client-submitted arbitrary window id may expand authority."
+    },
+    {
+      "id": "Placement::surface_and_devices",
+      "scenario_and_expected_outcome": "Register exact helper-minted surface marker in profile X; a profile Y with identical tab ids must receive no placement for X. Test no matching companion, two matching shells, changed shell URL, malicious same-title page, forged registration origin, expired marker, closed shell, and unavailable extension: no guessed/current-window operation; visible actionable unavailable status. Reopen explicitly and re-register succeeds. A laptop shell with only Studio references does not move Studio windows automatically."
+    },
+    {
+      "id": "Placement::new_inventory",
+      "scenario_and_expected_outcome": "Select A with no tabs: companion is shown, eligible B tucked, no browser created. While shell is hidden/covered, submit new authenticated inventory for A: the new verified A window occupies C bounds once. Add a background B group: tuck it without changing selected A. Close A last tab through recorded supported close flow, then observe a new A group: new window placed with no recovery request. Ordinary URL/title inventory refresh does not repeatedly focus A. Repeated identical inventories do not cause repeated effects."
+    },
+    {
+      "id": "Placement::documents",
+      "scenario_and_expected_outcome": "From browser mode, invoke the visible desktop documents/companion action once: companion is focused and its existing selected file preview remains usable, tab/group identities unchanged. Wait through repeated selection-message resend, reference refresh and inventory updates: no browser focus steal. Click Show controlled tab once to return to browser at companion bounds. Switch to another session to reset automatic browser choice. Exercise file/PDF or image output and browser-page controls in actual UI; no framing of controlled third-party URL."
+    },
+    {
+      "id": "Placement::ordering",
+      "scenario_and_expected_outcome": "Force delayed A session-resolution response after B; delayed A focus command after B; and an A Chrome read awaiting when B arrives. Settled state always B, A tucked if eligible, stale callbacks cannot set UI success. Queue a newer documents intent during A placement: settled state documents. Re-deliver a completed placement and an old revision after recreating MV3 core over same session storage: zero new effects. New browser generation invalidates old surface and tab ids. Use controlled barriers, not timing luck."
+    },
+    {
+      "id": "Placement::authentication",
+      "scenario_and_expected_outcome": "Mutate independently each effect-bearing new-command field (operation, surface identity, revision, mode, target, tuck list, bounds if present) after signing: all refused before effects. Expired, wrong-browser, wrong-generation, revoked credential, stale incarnation, read-only capability and forged page origin/nonce/source requests all fail without expanding authority. Unknown command kind refused. Confirm no bridge/Matrix token exposed to page, URL, trace or local API response."
+    },
+    {
+      "id": "Placement::failures_and_bounds",
+      "scenario_and_expected_outcome": "Move/resize companion and next selection uses its new outer bounds. Allow negative coordinates; malformed/nonfinite/nonpositive bounds produce no placement. Simulate missing selected tab/window, selected windows.update rejection, a disappearing tuck candidate and OS geometry clamping: no unhandled rejection/false exact-success claim; other valid selection remains recoverable, documents available, retry works after repaired inventory. Closed companion stays closed until explicit reopen; lease cannot continue moving windows. No writes outside isolated profiles/homes."
+    },
+    {
+      "id": "Placement::ambiguity_and_compatibility",
+      "scenario_and_expected_outcome": "Two eligible conversations in one selected session with no saved explicit choice produce a choice/unavailable state, no arbitrary winner. Choosing an eligible reference resolves deterministically on that browser. Hidden/stale/external refs cannot become automatic targets. Old bridge lacking placement capability gives actionable upgrade status and no placement while legacy manual focus still works. Existing schema-1 store loads without losing registrations/references/pairings; restart does not reuse stale window identity."
+    },
+    {
+      "id": "Placement::chromium_flow",
+      "scenario_and_expected_outcome": "In an isolated Chromium profile load the shipped unpacked extension, pair to an isolated local Matrix/helper, open the actual desktop companion flow and create two real grouped windows using fixture APIs. Trigger actual session selection and documents/browser UI actions, observe Chrome windows state, selected tab, group membership and resulting DOM. Fixture may create tabs/groups only during setup; application may not mutate them. Assert production bridge receives selection/registration and performs real windows.update; capture traces plus before/after snapshots. Exact geometry/state permutations and races are asserted in doubles; do not claim headless compositor as proof of live macOS focus."
+    }
+  ]
+}

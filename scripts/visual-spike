@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+'use strict';
+// Explicitly starts the visual-companion security/transport spike on this Mac (loopback only).
+// It is not part of Matrix startup and changes no configuration, DNS, certificates or Tailscale.
+//
+//   scripts/visual-spike [--register id=http://127.0.0.1:<port>]... [--external https://site/]...
+//                        [--no-demo-apps] [--json]
+//
+// Starts two demo apps (unless --no-demo-apps), the preview gateway and a loopback control page,
+// writes the pairing code to a 0600 file in a private temporary directory, and prints the control
+// URL. Paste the pairing code into the control page. Ctrl-C stops everything it started; it never
+// starts or stops any other process.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createSpike } = require('../server/lib/visual/spike');
+const { startDemoApp } = require('./visual-spike-apps');
+
+function parseArgs(argv) {
+  const opts = { registrations: [], external: [], demoApps: true, json: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--register') {
+      const v = argv[++i] || '';
+      const eq = v.indexOf('=');
+      if (eq <= 0) throw new Error('--register expects id=http://127.0.0.1:<port>');
+      opts.registrations.push({ id: v.slice(0, eq), target: v.slice(eq + 1) });
+    } else if (a === '--external') {
+      opts.external.push({ url: argv[++i] });
+    } else if (a === '--no-demo-apps') opts.demoApps = false;
+    else if (a === '--json') opts.json = true;
+    else throw new Error(`unknown argument ${a}`);
+  }
+  return opts;
+}
+
+(async () => {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(err.message); process.exit(2); }
+  const apps = [];
+  if (opts.demoApps) {
+    apps.push(await startDemoApp({ name: 'one' }), await startDemoApp({ name: 'two' }));
+    opts.registrations.unshift({ id: 'one', target: apps[0].target }, { id: 'two', target: apps[1].target });
+  }
+  const spike = await createSpike({ registrations: opts.registrations, externalSites: opts.external, log: (l) => console.error(l) });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'visual-spike-'));
+  fs.chmodSync(dir, 0o700);
+  const codeFile = path.join(dir, 'pairing-code');
+  fs.writeFileSync(codeFile, spike.pairingSecret + '\n', { mode: 0o600 });
+  const info = {
+    control: spike.controlOrigin + '/',
+    gatewayPort: spike.gatewayPort,
+    pairingCodeFile: codeFile,
+    outputs: spike.gateway.outputs(),
+    pid: process.pid,
+  };
+  if (opts.json) process.stdout.write(JSON.stringify(info) + '\n');
+  else {
+    console.log(`Visual companion spike (loopback only)\n  control page: ${info.control}\n  pairing code file: ${codeFile}`);
+    for (const o of info.outputs) console.log(`  output ${o.id}: ${o.origin}`);
+  }
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await spike.close();
+    await Promise.all(apps.map((a) => a.close()));
+    fs.rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+})().catch((err) => { console.error(`visual-spike failed: ${err.message}`); process.exit(1); });

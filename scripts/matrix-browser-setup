@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# matrix browser-setup: link Chrome to Matrix so that selecting a session brings its Chrome window forward
+# and pages Matrix opens land in that session's window. One extension, loaded once, three clicks.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+MATRIX_HOME="${MATRIX_HOME:-$HOME/.matrix}"
+[[ -z "${MATRIX_PORT:-}" && -f "${MATRIX_HOME:-$HOME/.matrix}/env" ]] && . "${MATRIX_HOME:-$HOME/.matrix}/env" && export MATRIX_PORT
+PORT="${MATRIX_PORT:-7778}"
+EXT="$REPO/browser/matrix-focus"
+CLAUDE_SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+WAIT=120; OPEN=1
+for a in "$@"; do case "$a" in --no-wait) WAIT=0 ;; --no-open) OPEN=0 ;; esac; done
+BOLD='\033[1m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; DIM='\033[2m'; NC='\033[0m'
+
+mkdir -p "$MATRIX_HOME"
+# Reuse the credential only if Matrix still knows it and it points at this Matrix; otherwise make a fresh one.
+VALID=false
+if [[ -f "$EXT/pairing.local.json" ]]; then
+  FILE_ID="$(PF="$EXT/pairing.local.json" node -p "require(process.env.PF).browserId" 2>/dev/null || true)"
+  FILE_EP="$(PF="$EXT/pairing.local.json" node -p "require(process.env.PF).endpoint" 2>/dev/null || true)"
+  if [[ -n "$FILE_ID" && "$FILE_EP" == "http://127.0.0.1:$PORT" ]] \
+     && node "$HERE/matrix-browser" has-browser --home "$MATRIX_HOME" --browser-id "$FILE_ID" >/dev/null 2>&1; then VALID=true; fi
+fi
+if $VALID; then
+  echo -e "${GREEN}✓${NC} Chrome credential already exists"
+else
+  rm -f "$EXT/pairing.local.json"
+  node "$HERE/matrix-browser" pair-browser --home "$MATRIX_HOME" --endpoint "http://127.0.0.1:$PORT" \
+    --label "Chrome on this Mac" --out "$EXT/pairing.local.json" --allow-loopback >/dev/null || { echo "Could not create the browser credential." >&2; exit 1; }
+  echo -e "${GREEN}✓${NC} Created this Chrome's credential"
+  echo -e "  ${DIM}If the extension was already loaded, open chrome://extensions and click its reload arrow once.${NC}"
+fi
+
+# Claude only: record each session's Chrome tabs so a restarted session keeps its window.
+if command -v claude >/dev/null 2>&1; then
+  BID="$(PF="$EXT/pairing.local.json" node -p "require(process.env.PF).browserId")"
+  SOCK="$(tmux display-message -p '#{socket_path}' 2>/dev/null || true)"
+  [[ -n "$SOCK" ]] || SOCK="/private/tmp/tmux-$(id -u)/default"
+  mkdir -p "$(dirname "$CLAUDE_SETTINGS")"; [[ -f "$CLAUDE_SETTINGS" ]] || echo '{}' > "$CLAUDE_SETTINGS"
+  if node "$HERE/matrix-visual-setup" install-browser --home "$MATRIX_HOME" --port "$PORT" --tmux-socket "$SOCK" \
+       --settings "$CLAUDE_SETTINGS" --browser-id "$BID" >/dev/null 2>&1; then
+    echo -e "${GREEN}✓${NC} Claude browser hooks installed"
+  else
+    echo -e "${YELLOW}!${NC} Could not install the Claude browser hooks (run: node scripts/matrix-visual-setup install-browser ...)"
+  fi
+fi
+
+connected() { node "$HERE/matrix-browser" status --home "$MATRIX_HOME" 2>/dev/null | grep -E '^browser connected:' | grep -vq 'none'; }
+if connected; then echo -e "${GREEN}✓${NC} Chrome is already connected to Matrix"; exit 0; fi
+
+echo ""
+echo -e "${BOLD}Load the extension in Chrome (once):${NC}"
+echo -e "  1. Open  chrome://extensions  and switch on ${BOLD}Developer mode${NC} (top right)."
+echo -e "  2. Click ${BOLD}Load unpacked${NC} and choose this folder:"
+echo -e "       ${BOLD}$EXT${NC}"
+echo "  3. That's it. It pairs itself; this window confirms when it connects."
+echo -e "  ${DIM}Matrix must be running (matrix-app start). Use the Chrome profile you use with Claude.${NC}"
+if [[ $OPEN -eq 1 && "$(uname)" == Darwin && -d "/Applications/Google Chrome.app" ]]; then
+  open -a "Google Chrome" "chrome://extensions" 2>/dev/null || true
+fi
+
+if [[ $WAIT -gt 0 ]]; then
+  echo ""; echo -n "Waiting for Chrome (up to ${WAIT}s)..."
+  for ((i=0; i<WAIT; i+=2)); do
+    if connected; then echo ""; echo -e "${GREEN}✓ Chrome is connected to Matrix.${NC}"; exit 0; fi
+    sleep 2; echo -n "."
+  done
+  echo ""; echo -e "${YELLOW}Not connected yet.${NC} Load the extension, then run  matrix doctor  to check."
+  exit 1
+fi

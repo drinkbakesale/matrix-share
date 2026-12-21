@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Matrix focus bridge",
+  "version": "2.0.16",
+  "description": "Matrix session windows: each Matrix session keeps ONE Chrome window. Selecting a session in Matrix brings that window to the front; after a Claude restart its new tab group is moved into the session's window and the earlier tabs are handed over. Also reads the current tabs of groups Matrix owns and opens pages Matrix asks for. No content scripts.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjkjJJmXWZ3380yeUrxdXdWhi9rWhP+SdOWX9o5/1WxuYFKiNdb4+PZNwT33yrNKdVgIUnPKT+IDTxi0NcgUalFcqNTZYvTX9HH+VX9XvU3EXQDzevaPQaWLNk4xCUWRPRDLkhpH2eXkG5tv2ktJokOmW4Cy8HZYuj0fu56kEQdM5rTfUJruWpK0j9MqclDS0oBpsZCf1sgwBT1pgYGMXgK7SDBZBAyVl7Ni9DamAN2Xjm0yNVdldyO4+L+7Q8/+Q/w9BhFk8OeofjnmWMV2JPzkxxS763os9m2GbcBSJX4OnddQDKqSf8iEYmKHi7qdNl8lAc0Xq6cU5fdiZ0GZNVQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "https://*.ts.net/*",
+    "http://*.ts.net/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

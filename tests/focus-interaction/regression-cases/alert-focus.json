@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "Alert::producer_roundtrip",
+      "acceptance": "Use the shipped notifier to raise separate browser and document alerts with explicit associations, through real notify intake for exact resolved sessions. Verify each target/alert identity survives normal and cached session list retrieval and the delivery mechanism used by selection. Legacy positional message calls remain accepted and targetless. Invalid/unresolved session names cannot select a resource. Fixture must not write attention state directly."
+    },
+    {
+      "id": "Alert::lifecycle",
+      "acceptance": "Latest accepted unsuppressed alert wins. A later targetless alert removes an earlier target; a suppressed repeat and ignored completion do not replace it. Dismiss/clear removes the association; Stop ends snooze; same text can alert in the next wait. Selection alone preserves needsAttention. Recreated same-name session rejects old incarnation target. Cover aliases without clearing another live canonical session."
+    },
+    {
+      "id": "Alert::target_safety",
+      "acceptance": "For both kinds exercise absent, malformed, cross-session, stale and inaccessible identifiers; ambiguous explicit association yields no target. Browser: closed tab/group, foreign paired browser, reused numeric tab ID and unsupported/external reference cannot focus a foreign resource or cause replacement creation/navigation. Document: missing/ineligible/foreign output cannot render or become eligible. Valid notification still alerts with normal fallback. Duplicate titles/URLs cannot substitute for identity."
+    },
+    {
+      "id": "Alert::selection_races",
+      "acceptance": "Delay target resolution/render for A, click B, then release A: no late A focus, content or label. Replace A alert while its click is in flight: captured old target cannot apply; no unsolicited new target application. Same-session deliberate click applies a newly raised target. Replayed handshake, duplicate message sequence, polls and refresh do not re-focus or override subsequent manual selection. Wrong postMessage source/origin/nonce has no effect."
+    },
+    {
+      "id": "Alert::document_priority",
+      "acceptance": "File alert explicitly selects eligible target B over pinned/default A and remembered C, enters documents mode, renders B, and leaves pin metadata unchanged. Reopen previously closed B on deliberate alert click. Non-previewable registered output remains selected with truthful unavailable/unsupported state. No alert retains current default/pin rules."
+    },
+    {
+      "id": "Alert::recovery_and_history",
+      "acceptance": "Exercise selected browser and documents recovery with all windows already at focus bounds and another window focused. Selected target window/shell is raised last once per recovery epoch. Reconnect/marker rotation respects newest selection. Over 2000 authenticated groups survive loss of bindings/refs, store reread and extension reload; complete signed authority reaches bridge, existing groups still qualify. A new browser session invalidates prior numeric IDs; malformed/unsigned/stale authority does nothing. Ordinary polls/healthy lease renewals do not re-focus. Preserve bounded retries and cleanup."
+    },
+    {
+      "id": "ChromiumAlert::tab",
+      "acceptance": "Start isolated real Chromium with shipped extension, helper and actual desktop selection code. Create controlled session A tabs A1/A2 plus another session window B, initially select A1 with B focused. Raise A alert associated with A2 via shipped producer and real intake, then click A desktop row. Observe A2 active and A window focused at shell bounds with final focus call for A. Attention remains. Exact window/tab/group membership and counts are unchanged. Capture ordered Chrome API calls and before/after snapshots; fixture setup calls are separate from application effects."
+    },
+    {
+      "id": "ChromiumAlert::file",
+      "acceptance": "Use the real desktop/helper/shell/registry/render pipeline with two distinct eligible files carrying unique visible markers. Pin/default file A, alert explicitly targets B via shipped producer and intake. Click the session row. Observe documents mode, B aria-selected, B marker actually rendered and shell focused; pin remains A and alert remains pending. Capture screenshot, DOM and render outcome plus focus trace. Merely naming B in an API response is insufficient."
+    },
+    {
+      "id": "ChromiumAlert::same_session",
+      "acceptance": "With A already selected, raise an alert for its non-active tab; click A again and observe exact active/focused target. Then raise a file alert in A and click again: document target visibly replaces browser mode. Manually choose another resource and allow refreshes/duplicate handshake; no unsolicited override. No window/group creation/splitting."
+    },
+    {
+      "id": "ChromiumAlert::base_red",
+      "acceptance": "Run identical tab and file observable assertions against the pinned base with only harness files overlaid in a temporary copy, before candidate scenarios. Both fixtures must reach a clickable session, valid competing resources and real alert intake; both fail target-selection assertions on base and pass on candidate. Record commit identity, setup success, expected vs observed, and failures for each. Import/setup failures, altered production files or special assertions based on base/candidate identity do not count."
+    }
+  ]
+}

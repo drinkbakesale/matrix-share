@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Matrix focus bridge</title>
+<style>body{font:14px system-ui;max-width:640px;margin:2em auto;padding:0 1em}textarea{width:100%;height:7em;font:12px monospace}button{margin-right:.5em}#msg{margin-top:1em}</style></head>
+<body>
+<h1>Matrix focus bridge</h1>
+<p>This extension only brings an <strong>already-controlled</strong> Chrome tab forward when you click <em>Show controlled tab</em> in Matrix. It cannot open, move, group, close or navigate tabs.</p>
+<p>Paste the JSON printed by <code>matrix-browser pair-browser</code> for <strong>this</strong> browser profile:</p>
+<textarea id="cfg" spellcheck="false"></textarea>
+<p><button id="save" type="button">Pair</button><button id="unpair" type="button">Unpair this browser</button></p>
+<div id="msg" role="status"></div>
+<script src="bridge-core.js"></script>
+<script src="options.js"></script>
+</body></html>

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Matrix — Desktop</title>
+  <link rel="stylesheet" href="desktop.css?v=28">
+  <link rel="stylesheet" href="matrix-ui.css?v=10">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div id="sidebar-header">
+        <h1>MATRIX</h1>
+        <div class="sidebar-controls">
+          <a id="builds-btn" class="tasks-btn" href="/?phone&amp;view=build-inbox&amp;from=desktop" title="Active builds">Builds<span id="builds-badge" class="tasks-badge" hidden>0</span></a>
+          <button id="tasks-btn" class="tasks-btn" type="button" title="Tasks across your projects and sessions">Tasks<span id="tasks-badge" class="tasks-badge" hidden>0</span></button>
+          <a id="setup-btn" class="tasks-btn" href="/setup.html" title="Setup checklist: what is installed and what is left">Setup</a>
+        </div>
+      </div>
+      <button id="new-project-btn">Start a New Session</button>
+      <div id="project-list"></div>
+    </aside>
+    <main id="main-panel">
+      <div id="empty-state">
+        <div class="empty-icon">⬡</div>
+        <div class="empty-text">Select a project</div>
+      </div>
+      <div id="chat-view" style="display:none">
+        <header id="chat-header">
+          <span id="chat-title"></span>
+          <span id="chat-status"></span>
+          <button id="view-mode-btn" class="session-tasks-btn view-mode-btn" type="button" aria-pressed="true">Chat</button>
+          <button id="session-tasks-btn" class="session-tasks-btn" type="button" aria-expanded="false" aria-controls="session-tasks-body" hidden>Tasks (…)</button>
+          <span id="session-window-status" role="status" hidden></span>
+          <button id="companion-open" type="button" data-state="idle" hidden>Open companion</button>
+        </header>
+
+        <section id="session-tasks-body" class="session-tasks-body" aria-label="Tasks for this session" hidden></section>
+        <section id="collision-banner" class="collision-banner" aria-label="Sessions editing the same files" hidden></section>
+        <div id="collision-health" class="collision-health" role="status" hidden></div>
+
+        <!-- Pinned session brief: outside the scrolling transcript so it stays visible. -->
+        <section id="brief" class="brief" data-status="loading" data-collapsed="0">
+          <div class="brief-head">
+            <button id="brief-toggle" class="brief-toggle" type="button" aria-expanded="true" aria-controls="brief-body">Brief</button>
+            <span id="brief-age" class="brief-age"></span>
+          </div>
+          <div id="brief-body" class="brief-body">
+            <div class="brief-row">
+              <span class="brief-label">Project goal</span>
+              <span id="brief-goal" class="brief-value"></span>
+              <button id="brief-edit-goal" class="brief-edit" type="button">Edit</button>
+              <button id="brief-clear-goal" class="brief-clear" type="button" hidden>Clear edit</button>
+            </div>
+            <div class="brief-row">
+              <span class="brief-label">Right now</span>
+              <span id="brief-current" class="brief-value"></span>
+              <button id="brief-edit-current" class="brief-edit" type="button">Edit</button>
+              <button id="brief-clear-current" class="brief-clear" type="button" hidden>Clear edit</button>
+            </div>
+            <div id="brief-status" class="brief-status" role="status"></div>
+          </div>
+        </section>
+        <!-- What Claude is doing right now: directly under the brief, always in view. -->
+        <div id="chat-status-line" class="chat-status-line" role="status" hidden></div>
+
+        <div id="copy-bar" class="copy-bar">
+          <button id="copy-open" class="copy-open" type="button">Select / copy</button>
+          <span id="transcript-status" class="transcript-status" role="status"></span>
+          <button id="transcript-resume" class="transcript-resume" type="button" hidden>Resume</button>
+        </div>
+
+        <pre id="terminal"></pre>
+
+        <!-- Chat view: bubbles and status built from the session transcript (matrix-chat.js). -->
+        <div id="chat-log" class="chat-log" aria-live="polite" hidden></div>
+
+        <div id="copy-sheet" class="copy-sheet" hidden>
+          <div class="copy-sheet-head">
+            <span class="copy-sheet-title">Copy transcript</span>
+            <span id="copy-status" class="copy-status" role="status"></span>
+          </div>
+          <textarea id="copy-text" class="copy-text" readonly spellcheck="false"></textarea>
+          <div class="copy-sheet-actions">
+            <button id="copy-select-all" type="button">Select all</button>
+            <button id="copy-selection" type="button">Copy selection</button>
+            <button id="copy-all" type="button">Copy all</button>
+            <button id="copy-resume" type="button">Resume live</button>
+            <button id="copy-close" type="button">Close</button>
+          </div>
+        </div>
+
+        <div id="chat-input-bar">
+          <div id="slash-autocomplete" style="display:none"></div>
+          <textarea id="chat-input" placeholder="Type a message..." autocomplete="off" autocorrect="off" rows="1"></textarea>
+          <button id="chat-send">Send</button>
+        </div>
+      </div>
+      <div id="new-project-view" style="display:none">
+        <header id="new-project-header">
+          <span>New Session</span>
+          <button id="np-close" title="Close (Esc)" aria-label="Close">✕</button>
+        </header>
+        <div id="new-project-form">
+          <p class="np-hint">Say what you want to do. Claude picks the project for you; with Codex you choose the project.</p>
+          <label class="np-provider" for="np-provider">Provider
+            <select id="np-provider"></select>
+          </label>
+          <label class="np-provider" id="np-project-row" for="np-project" hidden>Project
+            <select id="np-project"></select>
+          </label>
+          <p id="np-status" class="np-status" role="status"></p>
+        </div>
+        <div id="np-input-slot"></div>
+      </div>
+    </main>
+    <!-- Output panel (disabled for now — re-enable later)
+    <aside id="output-panel" style="display:none">
+      ...
+    </aside>
+    -->
+  </div>
+  <script src="pair-watch.js?v=1"></script>
+  <script src="matrix-transcript.js?v=2"></script>
+  <script src="matrix-chat.js?v=2"></script>
+  <script src="matrix-provider.js?v=1"></script>
+  <script src="matrix-copy.js?v=1"></script>
+  <script src="matrix-brief.js?v=2"></script>
+  <script src="matrix-files.js?v=2"></script>
+  <script src="desktop-sidebar.js?v=5"></script>
+  <script src="desktop-output.js?v=1"></script>
+  <script src="desktop-compose.js?v=5"></script>
+  <script src="matrix-tasks.js?v=3"></script>
+  <script src="builds-badge.js?v=2"></script>
+  <script src="matrix-session-tasks.js?v=1"></script>
+  <script src="matrix-collisions.js?v=1"></script>
+  <script src="desktop-companion.js?v=5"></script>
+  <script src="desktop.js?v=34"></script>
+</body>
+</html>

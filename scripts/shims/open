@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// `open` inside a Matrix Claude session: files and links go to the session's Chrome window on the computer in use
+// (docs/spec-session-windows.md). Everything else, and every other shell, gets the real /usr/bin/open.
+// `--matrix` forces the redirect (used by ~/.claude/hooks/matrix_open.sh).
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { spawnSync, execFileSync } = require('child_process');
+
+const VIEWERS = /^(google chrome|chrome|safari|preview|quicktime player|firefox)(\.app)?$/i;
+const FILES = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic|tiff?|mp4|m4v|mov|webm|mp3|wav|m4a|ogg|pdf|html?|txt|md|log|json|csv|psd|docx?|xlsx?|pptx?)$/i;
+
+const isUrl = a => /^https?:\/\//i.test(a);
+const isViewable = a => { try { return FILES.test(a) && fs.statSync(a).isFile(); } catch { return false; } };
+
+// The targets to redirect, or null to leave the command to /usr/bin/open.
+function redirectTargets(argv) {
+  const targets = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-a' && VIEWERS.test(argv[i + 1] || '')) { i++; continue; }
+    if (a === '-g' || a === '-n' || a === '-F') continue;
+    if (a.startsWith('-') || !(isUrl(a) || isViewable(a))) return null;
+    targets.push(isUrl(a) ? a : path.resolve(a));
+  }
+  return targets.length ? targets : null;
+}
+
+function post(body) {
+  return new Promise(resolve => {
+    const data = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port: process.env.MATRIX_PORT || 7778, path: '/api/open', method: 'POST',
+      timeout: 15000, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, res => {
+      let out = ''; res.on('data', c => { out += c; });
+      res.on('end', () => { try { resolve(JSON.parse(out)); } catch { resolve({ ok: false, reason: `http_${res.statusCode}` }); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', e => resolve({ ok: false, reason: 'matrix_unreachable', message: e.message }));
+    req.end(data);
+  });
+}
+
+async function main(argv) {
+  const forced = argv[0] === '--matrix';
+  const args = forced ? argv.slice(1) : argv;
+  const inClaude = !!process.env.TMUX && !!process.env.CLAUDECODE;
+  const targets = forced || inClaude ? redirectTargets(args) : null;
+  if (!targets) {
+    if (forced) { console.error('matrix open: give http(s) URLs or viewable files'); return 64; }
+    return spawnSync('/usr/bin/open', args, { stdio: 'inherit' }).status ?? 1;
+  }
+  const session = execFileSync('tmux', ['display-message', '-p', ...(process.env.TMUX_PANE ? ['-t', process.env.TMUX_PANE] : []), '#S'], { encoding: 'utf8' }).trim();
+  let status = 0;
+  for (const target of targets) {
+    const r = await post({ session, target });
+    // A tmux session Matrix does not know is not ours: behave like the real `open`.
+    if (!forced && r.reason === 'session_not_found') return spawnSync('/usr/bin/open', args, { stdio: 'inherit' }).status ?? 1;
+    if (r.ok) console.log(r.pending ? `queued ${target}: it opens when that computer's Matrix bridge reconnects` : `opened ${target} in session ${session}'s window`);
+    else { console.error(`could not open ${target}: ${r.message || r.reason} (nothing was opened elsewhere)`); status = 2; }
+  }
+  return status;
+}
+
+if (require.main === module) main(process.argv.slice(2)).then(c => process.exit(c), e => { console.error(`matrix open: ${e.message}`); process.exit(1); });
+module.exports = { redirectTargets };

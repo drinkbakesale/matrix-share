@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-build-controller"
+version = "0.1.0"
+description = "Local controller: Astra architecture -> Claude Code build -> independent checks -> GPT review -> selective Astra escalation"
+requires-python = ">=3.11"
+dependencies = [
+  "click==8.3.1",
+  "jsonschema==4.26.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.0.3"]
+
+[project.scripts]
+buildctl = "buildctl.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+markers = [
+  "acceptance(*ids): maps a test to ACCEPTANCE.md requirement IDs",
+  "allowed_skip(reason): the only way an offline-suite test may skip",
+]

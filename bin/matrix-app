@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Start/stop the Matrix web app server
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_DIR="$(cd "$SCRIPT_DIR/../server" && pwd)"
+MATRIX_HOME="${MATRIX_HOME:-$HOME/.matrix}"
+[[ -z "${MATRIX_PORT:-}" && -f "${MATRIX_HOME:-$HOME/.matrix}/env" ]] && . "${MATRIX_HOME:-$HOME/.matrix}/env" && export MATRIX_PORT
+PID_FILE="${MATRIX_HOME}/matrix.pid"
+LOG_FILE="${MATRIX_HOME}/logs/matrix.log"
+
+mkdir -p "${MATRIX_HOME}/logs"
+
+case "${1:-start}" in
+  start)
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      echo "Already running (PID $(cat "$PID_FILE"))"
+      exit 0
+    fi
+    # Browser integration (session windows, the Chrome bridge) is on by default; MATRIX_VISUAL_ENABLED=0 turns it off.
+    PORT_NOW="${MATRIX_PORT:-7778}"
+    : >> "$LOG_FILE"
+    LOG_START=$(wc -c < "$LOG_FILE" | tr -d ' ')
+    # exec, so the PID we record is node's own (otherwise it is a subshell's and stop leaves the server running)
+    ( cd "$APP_DIR" && MATRIX_VISUAL_ENABLED="${MATRIX_VISUAL_ENABLED:-1}" exec node server.js >> "$LOG_FILE" 2>&1 ) &
+    echo $! > "$PID_FILE"
+    # Success means OUR process printed its own "listening" line and is still alive. Another program answering
+    # on the same port does not count.
+    STARTED_OK=false
+    for _ in $(seq 1 40); do
+      kill -0 "$(cat "$PID_FILE")" 2>/dev/null || break
+      if tail -c +"$((LOG_START + 1))" "$LOG_FILE" 2>/dev/null | grep -q "Matrix running on"; then STARTED_OK=true; break; fi
+      sleep 0.5
+    done
+    if ! $STARTED_OK || ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      rm -f "$PID_FILE"
+      echo "Matrix did not start. The last lines of its log (${LOG_FILE}):" >&2
+      tail -n 12 "$LOG_FILE" >&2
+      echo "Common cause: another program is using port ${PORT_NOW}. Close it, or start Matrix on another port: MATRIX_PORT=7790 matrix-app start" >&2
+      exit 1
+    fi
+    echo "Matrix is running: http://localhost:${PORT_NOW}/  (setup checklist: http://localhost:${PORT_NOW}/setup)"
+    ;;
+  stop)
+    if [[ -f "$PID_FILE" ]]; then
+      kill "$(cat "$PID_FILE")" 2>/dev/null
+      rm "$PID_FILE"
+      echo "Stopped"
+    else
+      echo "Not running"
+    fi
+    ;;
+  restart)
+    "$0" stop; sleep 1; "$0" start
+    ;;
+  status)
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      echo "Running (PID $(cat "$PID_FILE"))"
+    else
+      echo "Not running"
+    fi
+    ;;
+  *)
+    echo "Usage: matrix-app [start|stop|restart|status]"
+    ;;
+esac

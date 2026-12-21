@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+'use strict';
+// matrix doctor: the same checklist as the Setup page, in the terminal. Read-only.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { collect, portFromHome } = require('../server/lib/setup-checks');
+
+const home = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+const port = Number(process.env.MATRIX_PORT) || portFromHome(home) || 7778;
+
+// Matrix itself, not just any program on the port: its manifest names it.
+const up = () => new Promise(resolve => {
+  const req = http.get({ host: '127.0.0.1', port, path: '/manifest.json', timeout: 3000 }, res => {
+    let body = ''; res.on('data', d => { body += d; }); res.on('end', () => { try { resolve(res.statusCode === 200 && JSON.parse(body).name === 'Matrix'); } catch { resolve(false); } });
+  });
+  req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
+});
+
+(async () => {
+  let subs = 0; try { subs = JSON.parse(fs.readFileSync(path.join(home, 'push-subscriptions.json'), 'utf8')).length; } catch { /* none */ }
+  const serverUp = await up();
+  const s = await collect({ home, port, serverUp, subscriptionCount: subs });
+  console.log('\nMatrix doctor\n');
+  let group = '';
+  const titles = { computer: 'This Mac', provider: 'Claude and Codex', phone: 'Your phone', browser: 'Chrome (optional)' };
+  for (const c of s.checks) {
+    if (c.group !== group) { group = c.group; console.log(`${titles[group]}`); }
+    const mark = c.state === 'ok' ? '✓' : c.required ? '✗' : '○';
+    console.log(`  ${mark} ${c.label}${c.state === 'ok' ? '' : `\n      ${c.message}`}`);
+    if (c.state !== 'ok' && c.action) {
+      if (c.action.kind === 'command') console.log(`      → run: ${c.action.command}`);
+      else if (c.action.kind === 'link') console.log(`      → open: ${c.action.url}`);
+      else if (c.action.kind === 'instructions') console.log(`      → ${c.action.text}`);
+    }
+  }
+  console.log('');
+  if (s.complete) console.log('Everything required is set up.\n');
+  else {
+    console.log(`${s.summary.todo} required step(s) left. Easiest way through them: open  http://localhost:${port}/setup  (each step has a Copy button).\n`);
+  }
+  process.exitCode = s.complete ? 0 : 1;
+})();

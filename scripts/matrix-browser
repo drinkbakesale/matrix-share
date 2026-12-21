@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+// matrix-browser - declare browser targets and manage the Matrix focus-bridge pairing.
+//
+//   request [--conversation <id>] [--recover] [--json] <url>
+//       Declare the page you want (the native create tool has no URL parameter). Run inside the
+//       session's tmux pane. Repeating the same unresolved URL returns the same pending request.
+//       --recover is still accepted but refused: a conversation gets one browser window and tab group for
+//       its lifetime, and nothing in Matrix creates a replacement.
+//   pair-browser --home <dir> --endpoint <url> [--label <text>] [--device <text>] [--out <file>] [--allow-loopback]
+//       Create a bridge credential for one browser profile (printed once / written 0600 to --out).
+//   unpair --home <dir> --browser-id <id>
+//       Revoke that browser's credential; queued focus commands fail and its references disconnect.
+//   status --home <dir> [--json]
+//       configured / observed / connected / unsupported, separately.
+//
+// It never opens a browser, never talks to Chrome and never reads or prints a Matrix credential.
+
+const fs = require('fs');
+const path = require('path');
+const { check } = require('../server/lib/visual/endpoint-policy');
+const { createBrowserStore } = require('../server/lib/visual/browser-store');
+const S = require('../server/lib/visual/browser-state');
+const L = require('../server/lib/visual/browser-local');
+const { canonicalTarget } = require('../server/lib/visual/browser-reuse');
+
+const flag = (args, name, fallback) => { const i = args.indexOf(`--${name}`); return i === -1 ? fallback : args[i + 1]; };
+const has = (args, name) => args.includes(`--${name}`);
+const out = s => process.stdout.write(`${s}\n`);
+
+function bridgeOrigin() {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'browser', 'matrix-focus', 'manifest.json'), 'utf8'));
+  const der = Buffer.from(manifest.key, 'base64');
+  const id = Buffer.from(require('crypto').createHash('sha256').update(der).digest().subarray(0, 16)).toString('hex').replace(/[0-9a-f]/g, c => String.fromCharCode('a'.charCodeAt(0) + parseInt(c, 16)));
+  return `chrome-extension://${id}`;
+}
+
+async function request(args) {
+  const urls = args.filter((a, i) => !a.startsWith('--') && !['--conversation'].includes(args[i - 1]));
+  if (urls.length !== 1) throw Object.assign(new Error('exactly one URL is required'), { code: 'usage' });
+  const t = canonicalTarget(urls[0]);
+  if (!t.ok) throw Object.assign(new Error(t.reason), { code: 'invalid_url' });
+  const b = await L.resolveBinding({ conversation: flag(args, 'conversation', null), needBrowser: true });
+  if (!b.conversationId) throw Object.assign(new Error('no Claude conversation is registered in this pane yet; pass --conversation <id> (shown in your session instructions)'), { code: 'no_conversation' });
+  const binding = { incarnation: b.incarnation, conversationId: b.conversationId, browserId: S.drivingBrowserId(b.store.read(), b.cfg.browserId) };
+  const r = b.store.update((draft, now) => S.declareIntent(draft, binding, t.url, { recovery: has(args, 'recover') }, now));
+  const n = `${b.cfg.toolPrefix}tabs_context_mcp`;
+  const next = `Next: call ${n} with createIfEmpty:false. Matrix will then say whether to reuse a tab, navigate one, or create exactly one.`;
+  if (has(args, 'json')) out(JSON.stringify({ ok: r.ok, code: r.code, message: r.message, requestId: r.intent && r.intent.requestId, url: t.url, pending: !!r.pending, repeated: !!r.repeated }));
+  else if (!r.ok) out(`Not recorded: ${r.message}`);
+  else out(`${r.repeated ? 'Already requested' : 'Requested'} ${t.url} (${r.intent.requestId}). This is a request, not a loaded page.\n${next}`);
+  return r.ok ? 0 : 1;
+}
+
+async function pairBrowser(args) {
+  const home = path.resolve(flag(args, 'home', ''));
+  if (!flag(args, 'home')) throw Object.assign(new Error('--home is required'), { code: 'usage' });
+  const endpoint = flag(args, 'endpoint');
+  if (!endpoint) throw Object.assign(new Error('--endpoint is required'), { code: 'usage' });
+  const verdict = check(endpoint, { allowLoopback: has(args, 'allow-loopback') });
+  if (!verdict.ok) throw Object.assign(new Error(`endpoint refused: ${verdict.reason}`), { code: 'endpoint_refused' });
+  // Chrome cannot grant an extension access to an address RANGE, so the bridge reaches Matrix by a
+  // MagicDNS (*.ts.net) name, or by loopback for a trial. A bare tailnet IP is refused here.
+  const host = new URL(endpoint).hostname;
+  if (!host.endsWith('.ts.net') && !(has(args, 'allow-loopback') && verdict.kind === 'loopback')) throw Object.assign(new Error('the bridge needs a *.ts.net endpoint name (or --allow-loopback with a loopback endpoint for a trial)'), { code: 'endpoint_refused' });
+  const store = createBrowserStore({ dir: path.join(home, 'visual') });
+  const made = store.update((draft, now) => S.createBrowser(draft, { label: flag(args, 'label', 'browser'), device: flag(args, 'device', ''), origin: bridgeOrigin() }, now));
+  const cfg = { endpoint: endpoint.replace(/\/+$/, ''), browserId: made.id, token: made.token, allowLoopback: has(args, 'allow-loopback') };
+  const file = flag(args, 'out');
+  if (file) {
+    fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+    fs.writeFileSync(path.resolve(file), `${JSON.stringify(cfg)}\n`, { mode: 0o600 });
+    out(`paired browser ${made.id}; bridge config written to ${path.resolve(file)} (0600). Paste its contents into the bridge options page.`);
+  } else {
+    out(`paired browser ${made.id}. Bridge config (shown once; paste into the bridge options page):\n${JSON.stringify(cfg)}`);
+  }
+  return 0;
+}
+
+function unpair(args) {
+  const home = flag(args, 'home'); const id = flag(args, 'browser-id');
+  if (!home || !/^[0-9a-f]{12}$/.test(String(id))) throw Object.assign(new Error('--home and --browser-id are required'), { code: 'usage' });
+  const store = createBrowserStore({ dir: path.join(path.resolve(home), 'visual') });
+  const ok = store.update((draft, now) => S.revokeBrowser(draft, id, now));
+  out(ok ? `unpaired ${id}: its credential is revoked and its references are disconnected` : `no such browser ${id}`);
+  return ok ? 0 : 1;
+}
+
+// Exit 0 only if this browser id is paired in this Matrix home and not revoked (the config file alone proves nothing).
+function hasBrowser(args) {
+  const home = flag(args, 'home'); const id = flag(args, 'browser-id');
+  if (!home || !/^[0-9a-f]{12}$/.test(String(id))) throw Object.assign(new Error('--home and --browser-id are required'), { code: 'usage' });
+  const store = createBrowserStore({ dir: path.join(path.resolve(home), 'visual') });
+  const b = (store.read().browsers || {})[id];
+  return b && !b.revoked ? 0 : 1;
+}
+
+function status(args) {
+  const home = flag(args, 'home');
+  if (!home) throw Object.assign(new Error('--home is required'), { code: 'usage' });
+  const s = require('../server/lib/visual/browser-status').browserStatus(path.resolve(home));
+  if (has(args, 'json')) out(JSON.stringify(s, null, 2));
+  else out(`configured: ${s.configured.enabled ? `yes (browser ${s.configured.browserId})` : 'no'}\nobserved: ${s.observed.bindings} binding(s) with a recorded inventory\nbrowser connected: ${s.connected.length ? s.connected.map(b => `${b.label} (${b.id})`).join(', ') : 'none'}\nunsupported formats: ${s.unsupported.length ? s.unsupported.map(u => u.reason).join(', ') : 'none seen'}\n${s.notes.map(n => `- ${n}`).join('\n')}`);
+  return 0;
+}
+
+(async () => {
+  const [cmd, ...args] = process.argv.slice(2);
+  const run = { request, 'pair-browser': pairBrowser, unpair, status, 'has-browser': hasBrowser }[cmd];
+  if (!run) { process.stderr.write('usage: matrix-browser request|pair-browser|unpair|status (see the header of this file)\n'); process.exit(2); }
+  process.exit(await run(args));
+})().catch(e => {
+  process.stderr.write(`matrix-browser: ${e.message}${e.code ? ` [${e.code}]` : ''}\n`);
+  process.exit(e.code === 'usage' ? 2 : 1);
+});

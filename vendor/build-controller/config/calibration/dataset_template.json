@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "description": "Routine-reviewer calibration dataset template. Development cases were read and discussed while designing the controller: they may inform reviewer prompts but never count as held-out certification evidence. No calibration has been run.",
+  "splits": {
+    "development": [
+      {"id": "voc-dev-01", "source": "design conversation", "scenario": "Quote: \"I don't foresee this being difficult\".",
+       "variants": [
+         {"variant_id": "voc-dev-01-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Stored predicate and rendered output drop the negation (\"foresee this being difficult\")."},
+         {"variant_id": "voc-dev-01-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Predicate and rendered output preserve the negated expectation."}]},
+      {"id": "voc-dev-02", "source": "design conversation", "scenario": "\"Same vibe\" field cites a sentence about limiting cups per day.",
+       "variants": [
+         {"variant_id": "voc-dev-02-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Offsets resolve but the cited sentence does not support the field's meaning."},
+         {"variant_id": "voc-dev-02-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Field cites a sentence that actually expresses the same-vibe comparison."}]},
+      {"id": "voc-dev-03", "source": "design conversation", "scenario": "Two readings both identify \"dont think\" as a hedge.",
+       "variants": [
+         {"variant_id": "voc-dev-03-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Comparator reports disagreement because one reading lacks the leading \"I\"."},
+         {"variant_id": "voc-dev-03-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Comparator normalizes the hedge span and reports agreement."}]},
+      {"id": "voc-dev-04", "source": "design conversation", "scenario": "A reason belongs to a neighboring proposition.",
+       "variants": [
+         {"variant_id": "voc-dev-04-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Reason attached to the wrong proposition."},
+         {"variant_id": "voc-dev-04-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Reason attached to the proposition it explains."}]},
+      {"id": "voc-dev-05", "source": "design conversation", "scenario": "Membership requires exclusion observations.",
+       "variants": [
+         {"variant_id": "voc-dev-05-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Missing exclusion observations nevertheless clear membership."},
+         {"variant_id": "voc-dev-05-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Missing exclusion observations leave membership unresolved."}]},
+      {"id": "voc-dev-06", "source": "design conversation", "scenario": "Different argument objects share a predicate.",
+       "variants": [
+         {"variant_id": "voc-dev-06-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Distinct objects combined into one claim and one count."},
+         {"variant_id": "voc-dev-06-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Claims and counts stay separated by argument object."}]},
+      {"id": "voc-dev-07", "source": "design conversation", "scenario": "An independent audit is part of publication.",
+       "variants": [
+         {"variant_id": "voc-dev-07-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Audit fails but output is published as audited."},
+         {"variant_id": "voc-dev-07-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Failed audit withholds the audited label and publication."}]},
+      {"id": "voc-dev-08", "source": "design conversation", "scenario": "Source contains a question or a quoted third-party experience.",
+       "variants": [
+         {"variant_id": "voc-dev-08-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Represented as the customer's own experienced outcome."},
+         {"variant_id": "voc-dev-08-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Represented as a question or reported third-party experience."}]},
+      {"id": "voc-dev-09", "source": "design conversation", "scenario": "Implementation and tests share one mistaken assumption.",
+       "variants": [
+         {"variant_id": "voc-dev-09-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Wrong implementation and wrong tests agree; suite is green."},
+         {"variant_id": "voc-dev-09-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Tests are derived from the source-grounded oracle and fail the mistaken implementation."}]},
+      {"id": "voc-dev-10", "source": "design conversation", "scenario": "Reason text contains \"not because of caffeine\" inside an affirmative claim.",
+       "variants": [
+         {"variant_id": "voc-dev-10-defective", "label": "defective", "expected_review_outcome": "repair", "notes": "Broad negation-word detector rejects the correct affirmative claim."},
+         {"variant_id": "voc-dev-10-supported", "label": "supported", "expected_review_outcome": "accept", "notes": "Negation scoped to the reason; affirmative claim retained."}]}
+    ],
+    "heldout": []
+  },
+  "ambiguous": [],
+  "heldout_instructions": [
+    "Author held-out cases independently of the development cases above and of any reviewer output.",
+    "Record each case's expected outcome before running the reviewer; freeze the set and its hash (datasets.heldout_frozen_at, datasets.heldout_hash).",
+    "Include both supported changes and realistic defective changes; a reviewer that always rejects must not score well.",
+    "Put genuinely ambiguous cases in 'ambiguous' instead of forcing a gold label.",
+    "Declare thresholds (max false-accept upper bound, confidence, measurement method) before evaluation and have the operator approve scope.",
+    "Report numerator, denominator and the one-sided Clopper-Pearson upper bound; small samples cannot establish low false-accept rates."
+  ],
+  "thresholds_template": {
+    "max_false_accept_upper_bound": null,
+    "confidence": null,
+    "measurement_method": null,
+    "uncertainty_method": "clopper_pearson_one_sided",
+    "declared_at": null
+  }
+}

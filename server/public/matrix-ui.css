@@ -1,0 +1,511 @@
+/* Shared styles for the pinned session brief and the copy surface.
+   Loaded after style.css / desktop.css so the few #terminal rules here win. */
+
+/* ── Pinned brief ── */
+
+.brief {
+  flex: 0 0 auto;
+  background: var(--surface, #0d120d);
+  border-bottom: 1px solid var(--border, #1d2a1d);
+  padding: 6px 10px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+
+.brief[hidden] { display: none; }
+
+.brief-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brief-toggle {
+  background: none;
+  border: 1px solid var(--border, #1d2a1d);
+  color: var(--green, #52e06a);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.brief-age {
+  color: var(--dim, #6a8a6a);
+  font-size: 11px;
+  margin-left: auto;
+}
+
+.brief-body { margin-top: 6px; }
+.brief[data-collapsed="1"] .brief-body { display: none; }
+
+.brief-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+
+.brief-label {
+  color: var(--dim, #6a8a6a);
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  flex: 0 0 auto;
+  min-width: 78px;
+}
+
+.brief-value {
+  flex: 1 1 180px;
+  color: var(--text, #b5e8c0);
+  -webkit-user-select: text;
+  user-select: text;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.brief-value[data-empty="1"] { color: var(--dim, #6a8a6a); font-style: italic; }
+.brief-value[data-overridden="1"] { border-left: 2px solid var(--green, #52e06a); padding-left: 6px; }
+
+.brief-edit,
+.brief-clear,
+.brief-save,
+.brief-cancel {
+  background: none;
+  border: 1px solid var(--border, #1d2a1d);
+  color: var(--dim, #6a8a6a);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 2px 6px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.brief-save { color: var(--green, #52e06a); }
+
+.brief-input {
+  flex: 1 1 160px;
+  background: #060a06;
+  border: 1px solid var(--green, #52e06a);
+  color: var(--text, #b5e8c0);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  min-width: 120px;
+}
+
+.brief-status {
+  color: var(--dim, #6a8a6a);
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.brief-status.error { color: var(--amber, #e0b152); }
+
+/* ── Copy bar above the transcript ── */
+
+.copy-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--surface, #0d120d);
+  border-bottom: 1px solid var(--border, #1d2a1d);
+}
+
+.copy-open,
+.transcript-resume {
+  background: none;
+  border: 1px solid var(--green, #52e06a);
+  color: var(--green, #52e06a);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.transcript-status {
+  flex: 1 1 auto;
+  color: var(--amber, #e0b152);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Copy sheet ── */
+
+.copy-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: #050805;
+  padding: 8px;
+  gap: 6px;
+}
+
+.copy-sheet[hidden] { display: none; }
+
+.copy-sheet-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.copy-sheet-title {
+  color: var(--green, #52e06a);
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.copy-status {
+  flex: 1 1 160px;
+  font-size: 11px;
+  color: var(--dim, #6a8a6a);
+}
+
+.copy-status.ok { color: var(--green, #52e06a); }
+.copy-status.error { color: var(--amber, #e0b152); }
+
+.copy-text {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 140px;
+  background: #080c08;
+  color: #b5e8c0;
+  border: 1px solid var(--border, #1d2a1d);
+  border-radius: 4px;
+  padding: 8px;
+  font-family: 'SF Mono', 'Menlo', 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  resize: none;
+}
+
+.copy-sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.copy-sheet-actions button {
+  background: none;
+  border: 1px solid var(--border, #1d2a1d);
+  color: var(--text, #b5e8c0);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 8px 10px;
+  cursor: pointer;
+  flex: 1 1 auto;
+  min-height: 36px;
+}
+
+#copy-selection,
+#copy-all { border-color: var(--green, #52e06a); color: var(--green, #52e06a); }
+
+/* #term-view / #chat-view host the absolutely positioned copy sheet. */
+#term-view,
+#chat-view { position: relative; }
+
+/* Mobile only: the TALK button is fixed at the top right of the terminal view, so the brief
+   and the copy controls have to stay clear of it, and it must not float over the copy sheet. */
+#term-view .copy-bar { padding-right: 84px; }
+
+/* Phone brief: label + Edit share one short line and the text runs full width underneath.
+   Only the strip beside the TALK button (fixed top:60px, 60px tall) is kept clear, by a
+   float sized to reach the button's bottom edge; rows below it use the whole width. */
+#term-view .brief[data-collapsed="0"]::before {
+  content: '';
+  float: right;
+  width: 74px;
+  height: max(0px, calc(80px - max(env(safe-area-inset-top, 0px), 6px)));
+}
+#term-view .brief-label { min-width: 0; }
+#term-view .brief-edit,
+#term-view .brief-clear { order: 1; }
+#term-view .brief-edit { margin-left: auto; }
+#term-view .brief-value,
+#term-view .brief-input { order: 2; flex-basis: 100%; }
+#term-view .brief-save,
+#term-view .brief-cancel { order: 3; }
+#copy-sheet:not([hidden]) ~ #talk-btn { display: none; }
+
+/* The transcript is a real text surface: native long-press selection and Copy. These stay
+   here (rather than only in style.css) so desktop.html gets them too. */
+#terminal {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+#terminal .msg {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+@media (max-width: 480px) {
+  .brief { max-height: 28vh; font-size: 11px; }
+  .brief-label { min-width: 0; }
+}
+
+/* ── Attached files (matrix-files.js) ── */
+.mx-attach-status {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 4px);
+  font-size: 12px;
+  color: var(--green);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 4px);
+  padding: 5px 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 5;
+}
+.mx-attach-status.error { color: var(--red); border-color: var(--red); white-space: normal; }
+.mx-drop { outline: 2px dashed var(--green); outline-offset: -4px; }
+
+/* ── Tasks: button badge and panel (desktop and phone) ── */
+
+.tasks-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 4px 10px;
+  background: none;
+  border: 1px solid var(--green, #00ff41);
+  border-radius: var(--radius, 4px);
+  color: var(--green, #00ff41);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.tasks-btn:hover, .tasks-btn[aria-expanded="true"] { background: var(--border, #0d3010); box-shadow: 0 0 8px var(--green-glow, #00ff4140); }
+.tasks-btn:focus-visible, .tasks-panel button:focus-visible, .tasks-select:focus-visible { outline: 2px solid var(--amber, #fffc00); outline-offset: 2px; }
+
+.tasks-badge {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--amber, #fffc00);
+  color: #000;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+.tasks-badge[hidden] { display: none; }
+
+.tasks-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  justify-content: flex-end;
+}
+.tasks-overlay[hidden] { display: none; }
+
+.tasks-panel {
+  width: min(560px, 100vw);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #0a0f0a);
+  border-left: 1px solid var(--green, #00ff41);
+  color: var(--text, #00ff41);
+  font-family: 'SF Mono', 'Menlo', 'Courier New', monospace;
+  font-size: 13px;
+  outline: none;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.tasks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border, #0d3010);
+}
+.tasks-title { margin: 0; font-size: 15px; letter-spacing: 3px; text-transform: uppercase; }
+.tasks-close {
+  background: none; border: 1px solid var(--border, #0d3010); border-radius: var(--radius, 4px);
+  color: var(--green, #00ff41); font-size: 16px; width: 34px; height: 34px; cursor: pointer;
+}
+
+.tasks-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; border-bottom: 1px solid var(--border, #0d3010); }
+.tasks-filter { display: flex; flex-direction: column; gap: 4px; flex: 1 1 180px; min-width: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim, #1a6b2a); }
+.tasks-select {
+  width: 100%; padding: 7px 8px; background: var(--bg, #000); color: var(--text, #00ff41);
+  border: 1px solid var(--border, #0d3010); border-radius: var(--radius, 4px); font-family: inherit; font-size: 13px;
+}
+
+.tasks-status { padding: 6px 16px; min-height: 1.4em; font-size: 12px; color: var(--dim, #1a6b2a); }
+.tasks-status:empty { display: none; }
+.tasks-status.tasks-error { color: var(--red, #ff0040); }
+.tasks-status.tasks-warning { color: var(--amber, #fffc00); }
+
+.tasks-body { flex: 1; overflow-y: auto; padding: 6px 16px 24px; }
+.tasks-empty { color: var(--dim, #1a6b2a); margin: 18px 0; }
+
+.tasks-section { margin-top: 12px; }
+.tasks-section-title { margin: 0 0 6px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--dim, #1a6b2a); }
+.tasks-waiting .tasks-section-title { color: var(--amber, #fffc00); }
+.tasks-list { list-style: none; margin: 0; padding: 0; }
+.tasks-list[hidden] { display: none; }
+
+.task-row {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px;
+  padding: 9px 10px; margin-bottom: 6px;
+  border: 1px solid var(--border, #0d3010); border-radius: var(--radius, 4px);
+}
+.task-awaiting_confirmation { border-color: var(--amber, #fffc00); }
+.task-mark { flex: 0 0 auto; width: 1.2em; text-align: center; }
+.task-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.task-title { overflow-wrap: anywhere; white-space: pre-wrap; }
+.task-meta { font-size: 11px; color: var(--dim, #1a6b2a); overflow-wrap: anywhere; }
+.task-done .task-title { text-decoration: line-through; color: var(--dim, #1a6b2a); }
+.task-confirm { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-left: calc(1.2em + 10px); }
+.task-question { color: var(--amber, #fffc00); font-size: 12px; }
+.task-yes, .task-no, .tasks-done-toggle, .tasks-older-toggle {
+  padding: 6px 12px; border-radius: var(--radius, 4px); font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.task-yes { background: var(--green, #00ff41); color: #000; border: 1px solid var(--green, #00ff41); }
+.task-no { background: none; color: var(--green, #00ff41); border: 1px solid var(--green, #00ff41); }
+.task-yes:disabled, .task-no:disabled { opacity: 0.5; cursor: wait; }
+.tasks-done-toggle, .tasks-older-toggle { background: none; border: 1px dashed var(--dim, #1a6b2a); color: var(--dim, #1a6b2a); width: 100%; text-align: left; margin-bottom: 6px; }
+
+@media (max-width: 600px) {
+  .tasks-panel { width: 100vw; border-left: none; }
+  .task-yes, .task-no { padding: 10px 16px; font-size: 14px; }
+  .tasks-close { width: 44px; height: 44px; }
+}
+.task-unread summary { cursor: pointer; font-size: 11px; color: var(--amber, #fffc00); }
+.task-unread-text { margin: 4px 0 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--text, #00ff41); }
+
+/* ── Session task list (inline in the session header) and same-file collisions ──
+   Both clients share these rules. The task list and the banner sit in the session view's own
+   column, under the header, and scroll inside a capped height so the transcript and the message
+   box are never pushed off the screen. */
+.session-tasks-btn {
+  display: inline-flex; align-items: center; flex: 0 0 auto; margin-left: auto;
+  min-height: 32px; padding: 4px 10px; white-space: nowrap;
+  background: none; border: 1px solid var(--green, #00ff41); border-radius: var(--radius, 4px);
+  color: var(--green, #00ff41); font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; cursor: pointer;
+}
+.session-tasks-btn[hidden] { display: none; }
+.session-tasks-btn:hover, .session-tasks-btn[aria-expanded="true"] { background: var(--border, #0d3010); box-shadow: 0 0 8px var(--green-glow, #00ff4140); }
+.session-tasks-btn:focus-visible, .st-body button:focus-visible, .collision-banner button:focus-visible { outline: 2px solid var(--amber, #fffc00); outline-offset: 2px; }
+#chat-title, #term-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#term-title { flex: 1 1 0; }
+.session-tasks-body, .collision-banner { flex: 0 0 auto; box-sizing: border-box; width: 100%; max-height: 40vh; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; padding: 8px 12px; border-bottom: 1px solid var(--border, #0d3010); font-size: 12px; }
+.session-tasks-body[hidden], .collision-banner[hidden], .collision-health[hidden] { display: none; }
+.st-tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+.st-tab { flex: 1 1 0; min-height: 32px; padding: 4px 10px; background: none; border: 1px solid var(--dim, #1a6b2a); border-radius: var(--radius, 4px); color: var(--dim, #1a6b2a); font-family: inherit; font-size: 12px; cursor: pointer; }
+.st-tab[aria-selected="true"] { color: var(--green, #00ff41); border-color: var(--green, #00ff41); }
+.st-tab:disabled { opacity: 0.45; cursor: not-allowed; }
+.st-status { min-height: 0; margin: 2px 0 6px; color: var(--dim, #1a6b2a); }
+.st-status:empty { display: none; }
+.st-status.st-error { color: var(--red, #ff0040); }
+.st-empty { margin: 8px 0; color: var(--dim, #1a6b2a); }
+.st-group { margin-bottom: 6px; }
+.st-group > summary { cursor: pointer; min-height: 28px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--dim, #1a6b2a); }
+.st-body .tasks-list { margin-top: 4px; }
+.collision-banner { border-bottom-color: var(--amber, #fffc00); background: rgba(255, 252, 0, 0.06); }
+.collision-title { margin: 0 0 6px; font-size: 12px; letter-spacing: 1px; text-transform: uppercase; color: var(--amber, #fffc00); }
+.collision-item, .handoff-op { margin-bottom: 8px; }
+.collision-line, .handoff-line, .handoff-files, .handoff-problem, .collision-notice { margin: 2px 0; }
+.collision-files { margin: 4px 0; padding-left: 18px; }
+.collision-file { overflow-wrap: anywhere; }
+.collision-relation { color: var(--amber, #fffc00); }
+.collision-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.collision-keep, .collision-dismiss { min-height: 32px; padding: 4px 10px; background: none; border: 1px solid var(--amber, #fffc00); border-radius: var(--radius, 4px); color: var(--amber, #fffc00); font-family: inherit; font-size: 12px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; }
+.collision-dismiss { border-color: var(--dim, #1a6b2a); color: var(--dim, #1a6b2a); }
+.collision-keep:disabled, .collision-dismiss:disabled { opacity: 0.5; cursor: wait; }
+.handoff-op[data-state="failed"] .handoff-line, .handoff-problem { color: var(--red, #ff0040); }
+.handoff-op[data-state="done"] .handoff-line { color: var(--green, #00ff41); }
+.collision-health { padding: 4px 12px; font-size: 11px; color: var(--amber, #fffc00); }
+.collision-badge { flex: 0 0 auto; margin-left: 6px; padding: 0 6px; border: 1px solid var(--amber, #fffc00); border-radius: var(--radius, 4px); color: var(--amber, #fffc00); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; white-space: nowrap; }
+.collision-badge.merge { border-color: var(--dim, #1a6b2a); color: var(--dim, #1a6b2a); }
+@media (max-width: 600px) {
+  .st-tab, .session-tasks-btn, .collision-keep, .collision-dismiss { min-height: 40px; }
+  .st-body .task-yes, .st-body .task-no { padding: 10px 16px; font-size: 14px; }
+}
+/* The phone's floating TALK button sits over the top right of the session view: keep the list and banner clear of it. */
+#term-view .session-tasks-body, #term-view .collision-banner { padding-right: 84px; }
+
+/* ── Chat view (matrix-chat.js) ──
+   Both clients. Your messages sit on the right, Claude's on the left, both in green-bordered
+   bubbles; the status line under the log says what Claude is doing and for how long. The
+   Chat / Raw toggle reuses the session Tasks button style and sits just to its left. */
+.view-mode-btn { margin-left: auto; }
+.view-mode-btn + .session-tasks-btn { margin-left: 8px; }
+.view-mode-btn[aria-pressed="true"] { background: var(--border, #0d3010); box-shadow: 0 0 8px var(--green-glow, #00ff4140); }
+
+.chat-log {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px; background: #080c08;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  font-size: 15px; line-height: 1.5; color: #d6f5dc;
+  -webkit-overflow-scrolling: touch;
+}
+.chat-log[hidden], .chat-status-line[hidden], #copy-bar[hidden], #terminal[hidden] { display: none; }
+.chat-row { display: flex; }
+.chat-row-user { justify-content: flex-end; }
+.chat-row-claude { justify-content: flex-start; }
+.chat-bubble {
+  max-width: 82%; padding: 9px 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid var(--green, #00ff41); border-radius: 14px; text-align: left;
+}
+.chat-user { background: #0d2a12; border-bottom-right-radius: 4px; }
+.chat-assistant, .chat-question { background: #050805; border-bottom-left-radius: 4px; }
+.chat-question { border-color: var(--amber, #fffc00); }
+.chat-part { margin-top: 0.9em; padding-top: 0.9em; border-top: 1px solid #0d3010; }
+.chat-bubble code { font-family: 'SF Mono', Menlo, monospace; font-size: 0.9em; background: #0d3010; padding: 0 4px; border-radius: 3px; }
+.chat-bubble .chat-h { display: inline-block; color: var(--green, #00ff41); }
+
+.chat-status-line {
+  display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  padding: 10px 14px; background: #0a0f0a;
+  border-bottom: 1px solid var(--green, #00ff41);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  font-size: 15px; font-weight: 600; color: var(--green, #00ff41);
+}
+.chat-status-line .chat-activity { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-status-line .chat-elapsed { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.chat-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; background: currentColor; animation: chat-pulse 1.2s ease-in-out infinite; }
+.chat-status-line[data-state="waiting"] { color: var(--amber, #fffc00); border-bottom-color: var(--amber, #fffc00); }
+.chat-status-line[data-state="waiting"] .chat-dot { animation: none; }
+@keyframes chat-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .chat-dot { animation: none; } }

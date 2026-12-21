@@ -1,0 +1,815 @@
+#!/usr/bin/env node
+// matrix-companion - the laptop side of the Matrix visual companion.
+//
+//   pair           --endpoint <url> --code <code> --config <file> [--allow-loopback]
+//   check-endpoint --endpoint <url> [--allow-loopback] [--json]      (pure policy check, no network)
+//   start          --config <file> [--port <n>] [--json]             (numeric-loopback helper process)
+//   status         --config <file> [--json]
+//   stop           --config <file>
+//
+// The helper serves the companion shell and every previewed output from this machine's loopback on
+// distinct *.localhost origins and relays their traffic to the paired Matrix over the configured
+// (tailnet) endpoint. Studio-hosted apps keep running on the Studio; only this helper talks to
+// Matrix, and the Matrix token never reaches a browser. It never launches or stops apps and runs no
+// process at all: Open / Show in Finder are only RELAYED to Matrix (file-action), which runs the fixed
+// /usr/bin/open on its own host after re-checking authority.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const crypto = require('crypto');
+const { check, safeLookup } = require('../server/lib/visual/endpoint-policy');
+const { createGrantStore } = require('../server/lib/visual/grants');
+const H = require('../server/lib/visual/headers');
+const { createPlacementRelay } = require('../server/lib/visual/companion-placement');
+
+const SHELL_DIR = path.join(__dirname, '..', 'server', 'public', 'companion');
+const API = '/api/visual/v1';
+const LOCAL_BODY_LIMIT = 64 * 1024;
+const COOKIE = 'vcl_s';
+const EXPECTED = { 'content-type': 'application/json' };
+
+const flag = (args, name, fallback) => { const i = args.indexOf(`--${name}`); return i === -1 ? fallback : args[i + 1]; };
+const has = (args, name) => args.includes(`--${name}`);
+function need(args, name) { const v = flag(args, name); if (!v) throw new Error(`--${name} is required`); return v; }
+
+function readConfig(file) {
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error(`cannot read helper config ${file} (run pair first)`); }
+  if (!cfg || typeof cfg.endpoint !== 'string' || typeof cfg.token !== 'string') throw new Error(`${file} is not a helper config`);
+  return cfg;
+}
+
+function writeSecret(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+
+// ---- talking to Matrix (the ONLY outbound path) ---------------------------------------------
+function matrixRequest(cfg, { method = 'GET', pathname, headers = {}, body, timeoutMs = 120000 }) {
+  const u = new URL(cfg.endpoint);
+  const mod = u.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = mod.request({
+      hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (u.protocol === 'https:' ? 443 : 80), method, path: pathname, agent: false,
+      lookup: safeLookup({ allowLoopback: !!cfg.allowLoopback }),
+      headers: { host: u.host, ...headers, ...(body !== undefined ? { 'content-length': String(Buffer.byteLength(body)) } : {}) },
+    }, res => resolve(res));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('matrix timeout')));
+    req.on('error', reject);
+    if (body !== undefined) req.end(body); else req.end();
+  });
+}
+
+async function matrixJson(cfg, method, pathname, payload) {
+  let res;
+  try {
+    res = await matrixRequest(cfg, {
+      method, pathname,
+      headers: { authorization: `Bearer ${cfg.token}`, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}) },
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    });
+  } catch (e) {
+    return { status: 503, json: { error: { code: 'matrix_unreachable', message: 'Matrix could not be reached over the configured endpoint' } } };
+  }
+  const chunks = [];
+  for await (const c of res) { chunks.push(c); if (chunks.reduce((n, b) => n + b.length, 0) > 4 * 1024 * 1024) break; }
+  let json = null;
+  try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { json = { error: { code: 'bad_response', message: 'Matrix sent an unreadable response' } }; }
+  return { status: res.statusCode, json };
+}
+
+// ---- pair -------------------------------------------------------------------------------------
+async function pair(args) {
+  const endpoint = need(args, 'endpoint').replace(/\/+$/, '');
+  const code = need(args, 'code');
+  const file = path.resolve(need(args, 'config'));
+  const allowLoopback = has(args, 'allow-loopback');
+  const verdict = check(endpoint, { allowLoopback });
+  if (!verdict.ok) { process.stderr.write(`refused endpoint: ${verdict.reason}\n`); return 1; }
+  const cfg = { endpoint, token: '', allowLoopback };
+  let res;
+  try {
+    res = await matrixRequest(cfg, { method: 'POST', pathname: `${API}/pair`, headers: { 'content-type': 'application/json', 'x-vc-pair-client': 'helper' }, body: JSON.stringify({ code }) });
+  } catch (e) { process.stderr.write(`could not reach Matrix at ${endpoint}: ${e.code || e.message}\n`); return 1; }
+  const chunks = [];
+  for await (const c of res) chunks.push(c);
+  let json = null;
+  try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* reported below */ }
+  if (res.statusCode !== 201 || !json || !json.token) { process.stderr.write(`pairing was not accepted (${res.statusCode} ${json && json.error ? json.error.code : ''})\n`); return 1; }
+  writeSecret(file, `${JSON.stringify({
+    endpoint, token: json.token, capabilityId: json.capability && json.capability.id, allowLoopback,
+    shellId: crypto.randomBytes(5).toString('hex'), pairedAt: new Date().toISOString(),
+  }, null, 2)}\n`);
+  process.stdout.write(`paired with ${endpoint} as capability ${json.capability && json.capability.id}; config ${file} (0600)\n`);
+  return 0;
+}
+
+function checkEndpoint(args) {
+  const verdict = check(need(args, 'endpoint'), { allowLoopback: has(args, 'allow-loopback') });
+  process.stdout.write(has(args, 'json') ? `${JSON.stringify(verdict)}\n` : `${verdict.ok ? 'ok' : 'refused'}: ${verdict.reason}\n`);
+  return verdict.ok ? 0 : 1;
+}
+
+// ---- presentation state (per endpoint + project + incarnation), persisted beside the config ---
+function createPresentationStore(file, endpoint) {
+  let doc = {};
+  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { doc = {}; }
+  const key = (projectId, inc) => `${endpoint}|${projectId}|${inc}`;
+  const blank = () => ({ openedOutputIds: [], closedOutputIds: [], lastSelectedOutputId: null });
+  const save = () => { try { writeSecret(file, `${JSON.stringify(doc)}\n`); } catch { /* best effort: presentation is not authority */ } };
+  return {
+    get(projectId, inc) { return { ...blank(), ...(doc[key(projectId, inc)] || {}) }; },
+    apply(projectId, inc, action, outputId) {
+      const p = { ...blank(), ...(doc[key(projectId, inc)] || {}) };
+      const del = (list, id) => list.filter(x => x !== id);
+      const add = (list, id) => (list.includes(id) ? list : [...list, id].slice(-500));
+      if (action === 'reopen-all') p.closedOutputIds = [];
+      else if (typeof outputId !== 'string') throw new Error('outputId is required');
+      else if (action === 'open') { p.openedOutputIds = add(p.openedOutputIds, outputId); p.closedOutputIds = del(p.closedOutputIds, outputId); }
+      else if (action === 'close') { p.closedOutputIds = add(p.closedOutputIds, outputId); p.openedOutputIds = del(p.openedOutputIds, outputId); if (p.lastSelectedOutputId === outputId) p.lastSelectedOutputId = null; }
+      else if (action === 'reopen') p.closedOutputIds = del(p.closedOutputIds, outputId);
+      else if (action === 'select') p.lastSelectedOutputId = outputId;
+      else throw new Error('unsupported action');
+      doc[key(projectId, inc)] = p;
+      const keys = Object.keys(doc);
+      if (keys.length > 2000) for (const k of keys.slice(0, keys.length - 2000)) delete doc[k];
+      save();
+      return p;
+    },
+  };
+}
+
+// ---- the helper process ----------------------------------------------------------------------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+
+function startHelper(args) {
+  const cfgFile = path.resolve(need(args, 'config'));
+  const cfg = readConfig(cfgFile);
+  const verdict = check(cfg.endpoint, { allowLoopback: !!cfg.allowLoopback });
+  if (!verdict.ok) { process.stderr.write(`configured endpoint is refused by policy: ${verdict.reason}\n`); return Promise.resolve(1); }
+  if (!cfg.shellId) { cfg.shellId = crypto.randomBytes(5).toString('hex'); writeSecret(cfgFile, `${JSON.stringify(cfg, null, 2)}\n`); }
+  const wantPort = flag(args, 'port') ? Number(flag(args, 'port')) : (cfg.port || 0);
+  const presentation = createPresentationStore(`${cfgFile}.presentation.json`, cfg.endpoint);
+  const grants = createGrantStore({});
+  const sessions = new Set();                 // local shell session secrets (memory only)
+  const outputs = new Map();                  // label -> { label, outputId, generation, ticket, entry, origin }
+  const generations = new Map();
+  const projectOf = new Map();                // incarnation -> projectId (cache from Matrix answers)
+  const active = new Map();                   // label -> Set<closer>
+  const nonce = cfg.shellId;
+  let port = 0;
+  const shellHost = () => `vc-shell-${nonce}.localhost:${port}`;
+  const shellOrigin = () => `http://${shellHost()}`;
+  const endpointHost = new URL(cfg.endpoint).host;
+  // Focus-window placement: this process names the companion surface; the page never does.
+  const placement = createPlacementRelay({ matrixJson: (method, pathname, payload) => matrixJson(cfg, method, pathname, payload), api: API, shellOrigin: () => shellOrigin() });
+  const placementRoutes = { surface: placement.surface, 'surface-release': placement.release, 'placement-accept': placement.accept, placement: placement.select, 'placement-status': placement.status };
+
+  const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 20000, requestTimeout: 0 });
+
+  // ---------------- local API (shell only) ----------------
+  function json(res, status, body, extra = {}) {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', ...extra });
+    res.end(text);
+  }
+  const lerr = (res, status, code, message) => json(res, status, { error: { code, message } });
+
+  function sessionOk(req) {
+    const cookies = String(req.headers.cookie || '').split(';').map(s => s.trim());
+    const mine = cookies.filter(c => c.startsWith(`${COOKIE}=`)).map(c => c.slice(COOKIE.length + 1));
+    return mine.length === 1 && sessions.has(mine[0]);
+  }
+
+  function localGuard(req, res) {
+    if (req.headers.host !== shellHost()) { lerr(res, 421, 'bad_host', 'wrong host'); return false; }
+    const origin = req.headers.origin;
+    const site = req.headers['sec-fetch-site'];
+    if (origin !== undefined ? origin !== shellOrigin() : (req.method !== 'GET' || (site !== undefined && site !== 'same-origin'))) { lerr(res, 403, 'origin_refused', 'origin not trusted'); return false; }
+    if (req.headers['x-vc-local'] !== '1') { lerr(res, 403, 'header_required', 'local header missing'); return false; }
+    if (!sessionOk(req)) { lerr(res, 401, 'no_local_session', 'reload the companion window'); return false; }
+    return true;
+  }
+
+  function readBody(req, res) {
+    return new Promise(resolve => {
+      const chunks = []; let size = 0; let over = false;
+      req.on('data', d => { size += d.length; if (size > LOCAL_BODY_LIMIT) { over = true; return; } chunks.push(d); });
+      req.on('end', () => {
+        if (over) { lerr(res, 413, 'body_too_large', 'body exceeds 64 KiB'); return resolve(null); }
+        if (!size) return resolve({});
+        try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8')); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('shape'); return resolve(v); } catch { lerr(res, 400, 'invalid_json', 'invalid JSON'); return resolve(null); }
+      });
+      req.on('error', () => resolve(null));
+    });
+  }
+
+  const INC = /^si_[0-9a-f]{32}$/;
+  const OUT = /^o_[0-9a-f]{24}$/;
+  const REF = /^[rxo]_[0-9a-f]{24}$/;
+  const passthrough = (res, r) => json(res, r.status, r.json);
+
+  async function projectFor(inc) {
+    if (projectOf.has(inc)) return projectOf.get(inc);
+    const r = await matrixJson(cfg, 'GET', `${API}/catalog?incarnation=${encodeURIComponent(inc)}`);
+    if (r.status !== 200) return null;
+    projectOf.set(inc, r.json.projectId);
+    return r.json.projectId;
+  }
+
+  async function localApi(req, res, pathname, query) {
+    if (!localGuard(req, res)) return;
+    const route = pathname.slice('/__vc/api/'.length);
+    if (req.method === 'GET' && route === 'config') return json(res, 200, { paired: true, endpoint: cfg.endpoint, shellOrigin: shellOrigin() });
+    if (req.method === 'GET' && route === 'events') return events(req, res, query);
+    if (req.method === 'GET' && route === 'outcome') {
+      const id = query.get('output');
+      if (!OUT.test(String(id))) return lerr(res, 422, 'invalid_output', 'bad output id');
+      let cur = null;
+      for (const o of outputs.values()) if (o.outputId === id) cur = o;
+      const state = cur && cur.outcome ? cur.outcome.state : 'none';
+      return json(res, 200, state === 'embed_denied' && cur.appOrigin ? { state, appOrigin: cur.appOrigin } : { state });
+    }
+    if (req.method !== 'POST') return lerr(res, 405, 'method_not_allowed', 'POST required');
+    const b = await readBody(req, res);
+    if (!b) return undefined;
+    const inc = b.incarnation;
+    try {
+      if (route === 'session') {
+        if (typeof b.session !== 'string' || !b.session || b.session.length > 256) return lerr(res, 422, 'invalid_session', 'session name required');
+        const r = await matrixJson(cfg, 'GET', `${API}/catalog?session=${encodeURIComponent(b.session)}`);
+        if (r.status !== 200) return passthrough(res, r);
+        if (b.incarnation !== undefined && b.incarnation !== null && b.incarnation !== r.json.binding.incarnation) return lerr(res, 409, 'stale_binding', 'the session was recreated');
+        projectOf.set(r.json.binding.incarnation, r.json.projectId);
+        // The pending alert of THIS resolved incarnation (Matrix re-validated its target); the shell treats it as a
+        // hint-checked suggestion for one deliberate selection, never as authority over windows or files.
+        const a = r.json.alert && typeof r.json.alert === 'object' ? r.json.alert : null;
+        const alert = a && typeof a.alertId === 'string' && /^al_[0-9a-f]{16}$/.test(a.alertId) ? {
+          alertId: a.alertId, kind: a.kind === 'browser' || a.kind === 'document' ? a.kind : null, ...(a.state === 'stale' ? { state: 'stale' } : {}),
+          ...(a.kind === 'browser' && REF.test(String(a.referenceId)) ? { referenceId: a.referenceId } : {}),
+          ...(a.kind === 'document' && OUT.test(String(a.outputId)) ? { outputId: a.outputId } : {}),
+        } : null;
+        return json(res, 200, { incarnation: r.json.binding.incarnation, session: r.json.binding.session, projectId: r.json.projectId, alert });
+      }
+      if (Object.prototype.hasOwnProperty.call(placementRoutes, route)) return passthrough(res, await placementRoutes[route](b));
+      if (!INC.test(String(inc))) return lerr(res, 422, 'invalid_binding', 'incarnation required');
+      if (route === 'companion') {
+        const projectId = await projectFor(inc);
+        const pres = projectId ? presentation.get(projectId, inc) : { openedOutputIds: [], closedOutputIds: [], lastSelectedOutputId: null };
+        const r = await matrixJson(cfg, 'POST', `${API}/companion?incarnation=${encodeURIComponent(inc)}`, { presentation: pres });
+        if (r.status === 200) projectOf.set(inc, r.json.projectId);
+        return json(res, r.status, r.status === 200 ? { ...r.json, presentation: pres } : r.json);
+      }
+      if (route === 'presentation') {
+        const projectId = await projectFor(inc);
+        if (!projectId) return lerr(res, 409, 'stale_binding', 'the session is gone');
+        if (b.outputId !== undefined && !OUT.test(String(b.outputId))) return lerr(res, 422, 'invalid_output', 'bad output id');
+        try { return json(res, 200, { presentation: presentation.apply(projectId, inc, b.action, b.outputId) }); } catch (e) { return lerr(res, 422, 'invalid_action', e.message); }
+      }
+      if (route === 'browser') return passthrough(res, await matrixJson(cfg, 'GET', `${API}/browser/references?incarnation=${encodeURIComponent(inc)}`));
+      if (route === 'browser-focus' || route === 'browser-hide') {
+        // The helper only relays intent for one reference of this session; Matrix decides everything.
+        if (!REF.test(String(b.referenceId))) return lerr(res, 422, 'invalid_reference', 'bad reference id');
+        return passthrough(res, await matrixJson(cfg, 'POST', `${API}/browser/${route === 'browser-focus' ? 'focus' : 'references/hide'}`, { binding: { incarnation: inc }, referenceId: b.referenceId }));
+      }
+      if (route === 'browser-open') {
+        // One explicit user click: the helper relays {url, key} for THIS session; Matrix validates, picks the paired
+        // browser and tracks the result. The helper never opens anything itself.
+        if (typeof b.url !== 'string' || b.url.length > 2048 || !/^[A-Za-z0-9_-]{8,64}$/.test(String(b.key))) return lerr(res, 422, 'invalid_body', 'url and key are required');
+        return passthrough(res, await matrixJson(cfg, 'POST', `${API}/browser/open-tab`, { binding: { incarnation: inc }, url: b.url, key: b.key }));
+      }
+      if (route === 'launch') return await launch(res, inc, b);
+      if (route === 'file-action') return await fileAction(res, inc, b);
+      if (route === 'thumbnail') return await thumbnail(res, inc, b);
+      if (['pin', 'unpin', 'forget', 'view'].includes(route)) {
+        if (!OUT.test(String(b.outputId)) || !Number.isInteger(b.expectedRevision)) return lerr(res, 422, 'invalid_body', 'outputId and expectedRevision required');
+        const binding = { incarnation: inc };
+        if (route === 'pin') return passthrough(res, await matrixJson(cfg, 'PUT', `${API}/primary`, { binding, outputId: b.outputId, scope: b.scope, expectedRevision: b.expectedRevision }));
+        if (route === 'unpin') return passthrough(res, await matrixJson(cfg, 'DELETE', `${API}/primary`, { binding, outputId: b.outputId, scope: b.scope, expectedRevision: b.expectedRevision }));
+        if (route === 'forget') return passthrough(res, await matrixJson(cfg, 'DELETE', `${API}/outputs/${b.outputId}`, { binding, expectedRevision: b.expectedRevision }));
+        return passthrough(res, await matrixJson(cfg, 'POST', `${API}/view`, { binding, outputId: b.outputId, acknowledgement: b.acknowledgement, expectedRevision: b.expectedRevision }));
+      }
+      return lerr(res, 404, 'not_found', 'unknown local route');
+    } catch (e) { return lerr(res, 500, 'internal_error', 'helper failure'); }
+  }
+
+  // Explicit user intent to open / reveal ONE recorded file on the Matrix host. The helper relays
+  // exactly {outputId, contentRevision, action}; it never learns a path and runs nothing itself.
+  async function fileAction(res, inc, b) {
+    if (Object.keys(b).some(k => !['incarnation', 'outputId', 'contentRevision', 'action'].includes(k))) return lerr(res, 422, 'unknown_field', 'unsupported field');
+    if (!OUT.test(String(b.outputId)) || typeof b.contentRevision !== 'string' || !['open', 'reveal'].includes(b.action)) return lerr(res, 422, 'invalid_body', 'outputId, contentRevision and action (open|reveal) required');
+    const r = await matrixJson(cfg, 'POST', `${API}/files/action`, { binding: { incarnation: inc }, outputId: b.outputId, contentRevision: b.contentRevision, action: b.action });
+    return passthrough(res, r);
+  }
+
+  // Thumbnail bytes for one recorded revision, relayed as-is for the shell to draw inertly.
+  const THUMB_MIMES = new Set(['text/html', 'application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml']);
+  async function thumbnail(res, inc, b) {
+    if (Object.keys(b).some(k => !['incarnation', 'outputId', 'contentRevision'].includes(k))) return lerr(res, 422, 'unknown_field', 'unsupported field');
+    if (!OUT.test(String(b.outputId)) || typeof b.contentRevision !== 'string') return lerr(res, 422, 'invalid_body', 'outputId and contentRevision required');
+    let up;
+    try {
+      up = await matrixRequest(cfg, { method: 'POST', pathname: `${API}/files/thumbnail`, timeoutMs: 20000,
+        headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ binding: { incarnation: inc }, outputId: b.outputId, contentRevision: b.contentRevision }) });
+    } catch { return lerr(res, 503, 'matrix_unreachable', 'Matrix could not be reached'); }
+    const chunks = []; let n = 0;
+    for await (const c of up) { n += c.length; if (n > 9 * 1024 * 1024) { up.destroy(); return lerr(res, 413, 'thumbnail_too_large', 'thumbnail source too large'); } chunks.push(c); }
+    const buf = Buffer.concat(chunks);
+    const mime = String(up.headers['x-thumb-mime'] || ''); const kind = String(up.headers['x-thumb-kind'] || '');
+    if (up.statusCode !== 200) {
+      let j = null; try { j = JSON.parse(buf.toString('utf8')); } catch { j = { error: { code: 'bad_response', message: 'Matrix sent an unreadable response' } }; }
+      return json(res, up.statusCode, j);
+    }
+    if (!THUMB_MIMES.has(mime) || !['html', 'pdf', 'image'].includes(kind)) return lerr(res, 502, 'bad_response', 'unexpected thumbnail type');
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Thumb-Kind': kind, 'X-Thumb-Mime': mime });
+    return res.end(buf);
+  }
+
+  async function launch(res, inc, b) {
+    if (!OUT.test(String(b.outputId)) || typeof b.contentRevision !== 'string') return lerr(res, 422, 'invalid_body', 'outputId and contentRevision required');
+    const r = await matrixJson(cfg, 'POST', `${API}/render/launch?incarnation=${encodeURIComponent(inc)}`, { outputId: b.outputId, contentRevision: b.contentRevision, resource: '/' });
+    if (r.status !== 200) return passthrough(res, r);
+    if (r.json.mode === 'external') return json(res, 200, { mode: 'external', url: r.json.entry && r.json.entry.url });
+    const label = `o${crypto.createHash('sha256').update(`${nonce}|${b.outputId}`).digest('hex').slice(0, 16)}`;
+    const prev = outputs.get(label);
+    if (prev) { grants.revokeOutput(label); closeActive(label); }
+    const generation = (generations.get(label) || 0) + 1;
+    generations.set(label, generation);
+    const origin = `http://vc-${label}-${nonce}.localhost:${port}`;
+    outputs.set(label, { label, outputId: b.outputId, generation, ticket: r.json.ticket, entry: r.json.entry.resource, origin, host: `vc-${label}-${nonce}.localhost:${port}`, app: r.json.mode === 'runtime' ? realAddressPattern(r.json.app) : null, appOrigin: r.json.mode === 'runtime' ? appOriginOf(r.json.app) : null });
+    const t = grants.issueTicket(label, generation);
+    if (!t.ok) return lerr(res, 503, 'too_many_launches', t.reason);
+    return json(res, 200, { mode: r.json.mode, origin, entry: r.json.entry.resource, launchUrl: `${origin}/__vc/launch?t=${t.token}`, expiresAt: r.json.expiresAt });
+  }
+
+  function events(req, res, query) {
+    const inc = query.get('incarnation');
+    if (!INC.test(String(inc))) return lerr(res, 422, 'invalid_binding', 'incarnation required');
+    matrixRequest(cfg, { pathname: `${API}/events?incarnation=${encodeURIComponent(inc)}`, headers: { authorization: `Bearer ${cfg.token}`, accept: 'text/event-stream' }, timeoutMs: 0 }).then(up => {
+      if (up.statusCode !== 200) { const chunks = []; up.on('data', d => chunks.push(d)); up.on('end', () => { let j = null; try { j = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { j = { error: { code: 'events_unavailable', message: 'event stream refused' } }; } json(res, up.statusCode, j); }); return; }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      up.pipe(res);
+      const stop = () => up.destroy();
+      res.on('close', stop);
+      up.on('error', () => res.destroy());
+      up.on('end', () => res.end());
+    }, () => lerr(res, 503, 'matrix_unreachable', 'Matrix could not be reached'));
+  }
+
+  // ---------------- the shell ----------------
+  function serveShell(req, res, pathname) {
+    if (req.headers.host !== shellHost()) return lerr(res, 421, 'bad_host', 'wrong host');
+    if (req.method !== 'GET' && req.method !== 'HEAD') return lerr(res, 405, 'method_not_allowed', 'GET only');
+    if (pathname.startsWith('/vendor/pdfjs/')) {
+      // Public static pdf.js files for the inert PDF thumbnail frame (an opaque-origin sandbox, so
+      // its module imports are cross-origin and need CORS; nothing here is credentialed).
+      const data = vendorFile(pathname.slice('/vendor/pdfjs/'.length));
+      if (!data) return lerr(res, 404, 'not_found', 'not found');
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Length': data.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+      return res.end(req.method === 'HEAD' ? undefined : data);
+    }
+    const name = pathname === '/' ? 'index.html' : pathname.slice(1);
+    if (!/^[a-z0-9.-]+$/i.test(name) || name.startsWith('.')) return lerr(res, 404, 'not_found', 'not found');
+    let data;
+    try { data = fs.readFileSync(path.join(SHELL_DIR, name)); } catch { return lerr(res, 404, 'not_found', 'not found'); }
+    const headers = {
+      'Content-Type': MIME[path.extname(name)] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+      // style-src allows inline styles ONLY so an HTML thumbnail (a sandboxed srcdoc frame that inherits
+      // this policy) keeps its look; scripts, forms, base, fetches and non-data images stay blocked.
+      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src http://*.localhost:${port}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    };
+    if (name === 'thumb-pdf.html') {
+      // The PDF thumbnail frame: framed by the shell, sandboxed there without allow-same-origin.
+      delete headers['X-Frame-Options'];
+      headers['X-Frame-Options'] = 'SAMEORIGIN';
+      headers['Content-Security-Policy'] = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+    }
+    if (name === 'index.html') {
+      const secret = crypto.randomBytes(24).toString('hex');
+      if (sessions.size >= 50) sessions.delete(sessions.values().next().value);
+      sessions.add(secret);
+      headers['Set-Cookie'] = `${COOKIE}=${secret}; Path=/; HttpOnly; SameSite=Strict`;
+    }
+    res.writeHead(200, { ...headers, 'Content-Length': data.length });
+    return res.end(req.method === 'HEAD' ? undefined : data);
+  }
+
+  // ---------------- output origins ----------------
+  const hostOf = req => String(req.headers.host || '').toLowerCase();
+  function outputByHost(req) {
+    const m = /^vc-(o[0-9a-f]{16})-([0-9a-f]{10})\.localhost:(\d+)$/.exec(hostOf(req));
+    if (!m || m[2] !== nonce || Number(m[3]) !== port) return null;
+    const out = outputs.get(m[1]);
+    return out && hostOf(req) === out.host ? out : null;
+  }
+
+  function track(label, closer) {
+    let set = active.get(label);
+    if (!set) { set = new Set(); active.set(label, set); }
+    if (set.size >= 256) return null;
+    set.add(closer);
+    return () => set.delete(closer);
+  }
+  function closeActive(label) { const set = active.get(label); if (!set) return; for (const c of [...set]) { try { c(); } catch { /* closed */ } } set.clear(); }
+
+  function browserAllowed(req, out) {
+    const origin = req.headers.origin;
+    if (origin !== undefined) return origin === out.origin;
+    const site = req.headers['sec-fetch-site'];
+    if (site === undefined || site === 'same-origin' || site === 'none') return true;
+    return (req.method === 'GET' || req.method === 'HEAD') && req.headers['sec-fetch-mode'] === 'navigate' || req.headers['sec-fetch-dest'] === 'iframe';
+  }
+
+  function handleLaunch(req, res, out, query) {
+    const t = query.getAll('t');
+    if (req.method !== 'GET' || t.length !== 1) return lerr(res, 400, 'malformed', 'malformed launch');
+    const r = grants.redeemTicket(t[0], out.label, out.generation);
+    if (!r.ok) return lerr(res, r.reason === 'expired' || r.reason === 'unknown' ? 410 : 403, 'launch_invalid', 'launch ticket is not valid');
+    const s = grants.mintSession(out.label, out.generation);
+    if (!s.ok) return lerr(res, 503, 'busy', s.reason);
+    res.writeHead(303, {
+      Location: out.entry, 'Set-Cookie': `${H.SESSION_COOKIE}=${s.token}; Path=/; Max-Age=${s.maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`,
+      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Length': '0',
+    });
+    return res.end();
+  }
+
+  function relayHeaders(out, req, extra = {}) {
+    const target = { origin: out.origin, hostHeader: endpointHost };
+    const h = H.upstreamRequestHeaders(req.rawHeaders, { target, previewOrigin: out.origin, ...extra });
+    // Matrix's ingress guard refuses anything that looks like a browser page request, and this is a
+    // credentialed helper call: browser markers travel as x-vc-* values and Matrix re-applies them
+    // (rewritten to the app's own origin) only on the leg to the app.
+    if (h.origin) { h['x-vc-origin'] = h.origin; delete h.origin; }
+    if (h.referer) { h['x-vc-referer'] = h.referer; delete h.referer; }
+    for (const k of Object.keys(h)) if (k.toLowerCase().startsWith('sec-fetch-')) delete h[k];
+    h.authorization = `Bearer ${cfg.token}`;
+    h['x-vc-preview-origin'] = out.origin;
+    return h;
+  }
+
+  // ---- trusted render outcomes -----------------------------------------------------------------
+  // The shell cannot look inside a cross-origin sandboxed frame, and an iframe `load` event also
+  // fires for error pages. So the helper, which sees every navigation response and serves the PDF
+  // and image wrapper pages itself, records what really happened; the shell reads it over the
+  // authenticated local API before it claims "Rendered".
+  const setOutcome = (out, state) => { out.outcome = { state, at: Date.now() }; };
+  const escAttr = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  function wrapperPage(kind, url) {
+    const u = escAttr(url);
+    const body = kind === 'image'
+      ? `<div id="stage"><img id="img" alt="" src="${u}"></div><p id="note" hidden></p>`
+      : `<object id="native" type="application/pdf" data="${u}" hidden><embed type="application/pdf" src="${u}"></object><div id="pages" hidden></div><p id="note" hidden></p>`;
+    return `<!doctype html><html lang="en" data-kind="${kind}" data-src="${u}"><head><meta charset="utf-8"><title>${kind === 'image' ? 'Image' : 'PDF'}</title><style>[hidden]{display:none!important}html,body{margin:0;min-height:100%;background:#222;color:#ddd;font:13px monospace}#stage{display:flex;align-items:center;justify-content:center;height:100vh}#img{max-width:100%;max-height:100vh;object-fit:contain}#native{display:block;width:100%;height:100vh;border:0}#native embed{width:100%;height:100%}#pages canvas{display:block;margin:8px auto;background:#fff;max-width:100%}#note{padding:16px}</style></head><body>${body}<script src="/__vc/wrapper.js"></script><link rel="stylesheet" href="/__vc/settled.css"></body></html>`;
+  }
+  function flushSettled(out) { for (const w of [...(out.settled || [])]) { clearTimeout(w.timer); out.settled.delete(w); w.send(); } }
+  const vendorCache = new Map();
+  function vendorFile(name) {
+    if (!/^[a-z0-9.-]+$/i.test(name) || name.startsWith('.')) return null;
+    if (!vendorCache.has(name)) { try { vendorCache.set(name, fs.readFileSync(path.join(SHELL_DIR, 'vendor', 'pdfjs', name))); } catch { vendorCache.set(name, null); } }
+    return vendorCache.get(name);
+  }
+  function serveReserved(req, res, out, pathname) {
+    const csp = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${shellOrigin()}`;
+    if (!(pathname === '/__vc/outcome' || pathname === '/__vc/wrapper.js' || pathname === '/__vc/settled.css' || pathname.startsWith('/__vc/pdfjs/'))) return lerr(res, 404, 'reserved', 'reserved path');
+    if (!grants.checkSessions(H.sessionValues(req.headers.cookie), out.label, out.generation)) return lerr(res, 401, 'preview_session_required', 'preview session required');
+    if (req.headers.origin !== undefined && req.headers.origin !== out.origin) return lerr(res, 403, 'cross_site', 'cross-site request refused');
+    if (pathname === '/__vc/outcome') {
+      if (req.method !== 'POST' || req.headers.origin !== out.origin) return lerr(res, 403, 'cross_site', 'same-origin POST required');
+      const chunks = []; let n = 0;
+      req.on('data', d => { n += d.length; if (n <= 256) chunks.push(d); });
+      req.on('end', () => {
+        let state = null;
+        try { state = JSON.parse(Buffer.concat(chunks).toString('utf8')).state; } catch { /* rejected below */ }
+        if (n > 256 || !['ok', 'error', 'unsupported'].includes(state) || !out.outcome || out.outcome.state !== 'pending' || !out.outcome.wrapper) return lerr(res, 409, 'no_pending_render', 'no wrapper render is pending');
+        out.outcome = { state, at: Date.now(), wrapper: true };
+        flushSettled(out);
+        res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
+      });
+      return undefined;
+    }
+    if (req.method !== 'GET') return lerr(res, 405, 'method_not_allowed', 'GET only');
+    if (pathname === '/__vc/settled.css') {
+      // Holds the wrapper frame's `load` until the wrapper has reported what happened, so the shell
+      // reads a final outcome when the frame loads instead of racing the drawing.
+      const send = () => { if (!res.writableEnded) { res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Content-Length': 0, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(); } };
+      if (!out.outcome || out.outcome.state !== 'pending') return send();
+      const w = { send, timer: setTimeout(() => { out.settled.delete(w); send(); }, 10000) };
+      (out.settled || (out.settled = new Set())).add(w);
+      res.on('close', () => { clearTimeout(w.timer); out.settled.delete(w); });
+      return undefined;
+    }
+    let data = null; const type = 'text/javascript; charset=utf-8';
+    if (pathname === '/__vc/wrapper.js') { try { data = fs.readFileSync(path.join(SHELL_DIR, 'wrapper.js')); } catch { data = null; } }
+    else if (pathname.startsWith('/__vc/pdfjs/')) data = vendorFile(pathname.slice('/__vc/pdfjs/'.length));
+    if (!data) return lerr(res, 404, 'reserved', 'reserved path');
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
+    return res.end(data);
+  }
+
+  // The browser attests (Sec-Fetch-*, which page script cannot set) that a request is a navigation or download that a
+  // document of this very preview origin started. Only such a request may inherit a live launch session.
+  function sameOriginNavigation(req) {
+    return (req.method === 'GET' || req.method === 'HEAD') && req.headers.origin === undefined
+      && req.headers['sec-fetch-site'] === 'same-origin' && req.headers['sec-fetch-mode'] === 'navigate';
+  }
+
+  // An app that writes its own real address into a page (http://127.0.0.1:PORT/x) names an origin the preview does not serve:
+  // the shell's frame-src refuses it (and the blocked URL's path is not even reported to the shell). For a runtime only, the
+  // helper therefore rewrites exactly that address - the runtime Matrix itself authorized for this output, reported on the
+  // authenticated launch response - to the preview origin inside HTML documents it relays, so the link reaches the same page
+  // it reaches in a normal tab. Nothing else is rewritten and nothing is added to any allow-list.
+  const HTML_REWRITE_MAX = 4 * 1024 * 1024;
+  function appOriginOf(app) {
+    if (!app || !Number.isInteger(Number(app.port)) || typeof app.address !== 'string') return null;
+    const a = app.address.replace(/^\[|\]$/g, '').toLowerCase();
+    return `http://${a.includes(':') ? `[${a}]` : a}:${Number(app.port)}`;
+  }
+
+  // Does the app's own response forbid being framed by the shell? Same rule the browser applies: a CSP frame-ancestors
+  // list that does not name the shell (or * / http:) denies it ('self' is the app's own origin, never the shell's);
+  // X-Frame-Options DENY/SAMEORIGIN denies unless a CSP frame-ancestors is present (which supersedes it).
+  function embedDenied(h) {
+    const list = n => [].concat(h[n] || []).join(',');
+    let hasFa = false; let allowed = true;
+    for (const policy of list('content-security-policy').split(',')) {
+      const d = policy.split(';').map(x => x.trim().split(/\s+/)).find(t => t[0] && t[0].toLowerCase() === 'frame-ancestors');
+      if (!d) continue;
+      hasFa = true;
+      const src = d.slice(1).map(x => x.toLowerCase());
+      if (!(src.includes('*') || src.includes('http:') || src.includes(shellOrigin().toLowerCase()))) allowed = false;
+    }
+    if (hasFa) return !allowed;
+    return list('x-frame-options').split(',').some(v => ['deny', 'sameorigin'].includes(v.trim().toLowerCase()));
+  }
+  function deniedPage() {
+    const html = '<!doctype html><meta charset="utf-8"><title>Not shown</title><p>This app does not allow itself to be shown inside another page.</p>';
+    return html;
+  }
+
+  function realAddressPattern(app) {
+    if (!app || !Number.isInteger(Number(app.port)) || typeof app.address !== 'string') return null;
+    const a = app.address.replace(/^\[|\]$/g, '').toLowerCase();
+    const loop = a === '127.0.0.1' || a === 'localhost' || a === '::1';
+    const hosts = loop ? ['127.0.0.1', 'localhost', '\\[::1\\]'] : [a.includes(':') ? `\\[${a}\\]` : a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')];
+    return new RegExp(`http://(?:${hosts.join('|')}):${Number(app.port)}(?![0-9])`, 'gi');
+  }
+
+  function relay(req, res, out, { inherited = null } = {}) {
+    const u = new URL(cfg.endpoint);
+    const mod = u.protocol === 'https:' ? https : http;
+    const headers = relayHeaders(out, req);
+    // Only a runtime's HTML document navigations are rewritten (see realAddressPattern), so only those ask for an unencoded body.
+    const docNav = !!out.app && req.method === 'GET' && ['iframe', 'document', 'frame'].includes(req.headers['sec-fetch-dest']);
+    if (docNav) { for (const k of Object.keys(headers)) if (k.toLowerCase() === 'accept-encoding') delete headers[k]; headers['accept-encoding'] = 'identity'; }
+    if (req.headers['transfer-encoding'] !== undefined && req.headers['content-length'] === undefined) headers['transfer-encoding'] = 'chunked';
+    const ureq = mod.request({
+      hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (u.protocol === 'https:' ? 443 : 80), method: req.method, agent: false,
+      lookup: safeLookup({ allowLoopback: !!cfg.allowLoopback }), path: `${API}/render/stream/${out.ticket}${req.url}`, headers,
+    });
+    // A context opened by the app itself (popup, new tab, download) is not the previewed frame: it never changes the
+    // frame's render outcome and is never wrapped.
+    const isNav = !inherited && req.method === 'GET' && ['iframe', 'document', 'frame'].includes(req.headers['sec-fetch-dest']);
+    if (isNav) setOutcome(out, 'pending');
+    const untrack = track(out.label, () => { ureq.destroy(); req.socket.destroy(); });
+    if (!untrack) { ureq.destroy(); return lerr(res, 503, 'busy', 'too many active requests'); }
+    let done = false; const finish = () => { if (!done) { done = true; untrack(); } };
+    ureq.setTimeout(120000, () => ureq.destroy(new Error('idle')));
+    ureq.on('error', () => { finish(); if (isNav) setOutcome(out, 'error'); if (!res.headersSent) lerr(res, 502, 'matrix_unreachable', 'the Studio could not be reached'); else res.destroy(); });
+    ureq.on('response', ures => {
+      ureq.setTimeout(0);
+      // A PDF or raster image navigated to by the frame is shown through a wrapper page that
+      // reports whether the document was really drawn. The same URL still serves the raw bytes
+      // (ranges included) to every non-navigation request.
+      const ctype = String(ures.headers['content-type'] || '');
+      const wrapKind = isNav && !req.headers.range && ures.statusCode === 200
+        ? (/^application\/pdf/i.test(ctype) ? 'pdf' : (/^image\/(png|jpe?g|gif|webp|avif|bmp)\b/i.test(ctype) ? 'image' : null)) : null;
+      if (wrapKind) {
+        ures.destroy();
+        const html = wrapperPage(wrapKind, req.url);
+        out.outcome = { state: 'pending', at: Date.now(), wrapper: true };
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store', 'Content-Security-Policy': `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' blob: data:; connect-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors ${shellOrigin()}` });
+        res.end(html);
+        finish();
+        return;
+      }
+      if (isNav && out.app && ['iframe', 'frame'].includes(req.headers['sec-fetch-dest']) && ures.statusCode < 400 && embedDenied(ures.headers)) {
+        // The app forbids framing: keep that. Nothing of the app is served into the frame; the shell is told and hands
+        // the user to the controlled-browser placement path instead.
+        ures.destroy();
+        const html = deniedPage();
+        setOutcome(out, 'embed_denied');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store', 'Content-Security-Policy': `default-src 'none'; frame-ancestors ${shellOrigin()}` });
+        res.end(html);
+        finish();
+        return;
+      }
+      if (isNav && ures.statusCode >= 400) setOutcome(out, 'error');
+      else if (isNav && ures.statusCode < 300) setOutcome(out, 'ok');
+      const rewriteHtml = docNav && ures.statusCode === 200 && /^text\/html\b/i.test(ctype) && !ures.headers['content-encoding'] && !ures.headers['content-range'];
+      const flat = [];
+      const nominated = new Set([].concat(ures.headers.connection || []).join(',').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+      for (let i = 0; i < ures.rawHeaders.length; i += 2) {
+        const n = ures.rawHeaders[i].toLowerCase();
+        if (H.HOP_BY_HOP.has(n) || nominated.has(n) || n.startsWith('x-matrix') || n.startsWith('x-vc-')) continue;
+        if (rewriteHtml && n === 'content-length') continue;
+        if (n === 'set-cookie') {
+          // The preview is a third-party frame of the shell: app cookies need SameSite=None;Secure
+          // and a partition keyed to the shell, or the browser drops them and logins/sessions break.
+          const base = String(ures.rawHeaders[i + 1]).split(';').filter((a, k) => k === 0 || !/^\s*(samesite|secure|partitioned)\b/i.test(a)).join(';');
+          flat.push(ures.rawHeaders[i], `${base}; Secure; SameSite=None; Partitioned`);
+          continue;
+        }
+        flat.push(ures.rawHeaders[i], ures.rawHeaders[i + 1]);
+      }
+      flat.push('Content-Security-Policy', `frame-ancestors ${shellOrigin()}`);
+      // same-origin, not no-referrer: under no-referrer a <form method=post> navigation carries `Origin: null`, which
+      // browserAllowed() (rightly) refuses, so every form in a previewed app failed. Same-origin requests keep their real
+      // Origin/Referer; anything cross-origin still gets neither, so nothing about the preview leaves it.
+      flat.push('Referrer-Policy', 'same-origin');
+      if (inherited && inherited.cookie) flat.push('Set-Cookie', inherited.cookie);
+      res.writeHead(ures.statusCode, ures.statusMessage, flat);
+      if (rewriteHtml) {
+        // Buffer the (small) HTML document, swap the app's real address for the preview origin, send it in one piece. A
+        // document too large to buffer is passed through unchanged rather than truncated.
+        let held = []; let size = 0; let passthrough = false;
+        ures.on('data', c => {
+          if (passthrough) { res.write(c); return; }
+          held.push(c); size += c.length;
+          if (size > HTML_REWRITE_MAX) { passthrough = true; for (const h of held) res.write(h); held = []; }
+        });
+        ures.on('end', () => { if (!passthrough) { out.app.lastIndex = 0; res.write(Buffer.from(Buffer.concat(held).toString('utf8').replace(out.app, out.origin), 'utf8')); } res.end(); finish(); });
+        ures.on('error', () => { finish(); res.destroy(); });
+        return;
+      }
+      ures.pipe(res);
+      ures.on('end', finish);
+      ures.on('error', () => { finish(); res.destroy(); });
+    });
+    res.on('close', () => { if (!res.writableFinished) ureq.destroy(); finish(); });
+    req.pipe(ureq);
+    return undefined;
+  }
+
+  server.on('request', (req, res) => {
+    const q = req.url.indexOf('?');
+    const pathname = q === -1 ? req.url : req.url.slice(0, q);
+    const query = new URLSearchParams(q === -1 ? '' : req.url.slice(q + 1));
+    if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) return lerr(res, 400, 'bad_target', 'origin-form request target required');
+    if (hostOf(req) === shellHost()) {
+      if (pathname.startsWith('/__vc/api/')) { localApi(req, res, pathname, query).catch(() => { if (!res.headersSent) lerr(res, 500, 'internal_error', 'helper failure'); }); return undefined; }
+      return serveShell(req, res, pathname);
+    }
+    const out = outputByHost(req);
+    if (!out) return lerr(res, 404, 'unknown_host', 'unknown preview host');
+    if (pathname === '/__vc/launch') return handleLaunch(req, res, out, query);
+    if (pathname.startsWith('/__vc/')) return serveReserved(req, res, out, pathname);
+    if (!browserAllowed(req, out)) return lerr(res, 403, 'cross_site', 'cross-site request refused');
+    let inherited = null;
+    if (!grants.checkSessions(H.sessionValues(req.headers.cookie), out.label, out.generation)) {
+      const s = sameOriginNavigation(req) ? grants.inheritSession(out.label, out.generation) : { ok: false };
+      if (!s.ok) return lerr(res, 401, 'preview_session_required', 'preview session required');
+      // A new window (dest=document) keeps the session for its own subresources; a download needs none.
+      inherited = { cookie: req.headers['sec-fetch-dest'] === 'document' ? `${H.SESSION_COOKIE}=${s.token}; Path=/; Max-Age=${s.maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned` : null };
+    }
+    return relay(req, res, out, { inherited });
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => socket.destroy());
+    const refuse = (status, code) => { try { socket.end(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\nContent-Length: 0\r\nX-VC-Reason: ${code}\r\n\r\n`); } catch { socket.destroy(); } };
+    const out = outputByHost(req);
+    if (!out) return refuse(404, 'unknown_host');
+    if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.startsWith('/__vc/')) return refuse(404, 'reserved');
+    if ((req.headers.upgrade || '').toLowerCase() !== 'websocket') return refuse(400, 'not_websocket');
+    if (req.headers.origin !== out.origin) return refuse(403, 'origin');
+    if (!grants.checkSessions(H.sessionValues(req.headers.cookie), out.label, out.generation)) return refuse(401, 'session');
+    const u = new URL(cfg.endpoint);
+    const mod = u.protocol === 'https:' ? https : http;
+    // Validated: now regenerate the upgrade headers deliberately instead of echoing connection tokens.
+    const headers = { host: endpointHost, authorization: `Bearer ${cfg.token}`, connection: 'Upgrade', upgrade: 'websocket', 'x-vc-preview-origin': out.origin, 'x-vc-origin': out.origin };
+    for (const n of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions', 'user-agent', 'accept-language', 'accept-encoding']) if (typeof req.headers[n] === 'string') headers[n] = req.headers[n];
+    const appCookie = H.appCookieHeader(req.headers.cookie);
+    if (appCookie) headers.cookie = appCookie;
+    const ureq = mod.request({
+      hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (u.protocol === 'https:' ? 443 : 80), method: 'GET', agent: false,
+      lookup: safeLookup({ allowLoopback: !!cfg.allowLoopback }), path: `${API}/render/stream/${out.ticket}${req.url}`, headers,
+    });
+    let usock = null;
+    const untrack = track(out.label, () => { ureq.destroy(); if (usock) usock.destroy(); socket.destroy(); });
+    if (!untrack) { ureq.destroy(); return refuse(503, 'busy'); }
+    socket.on('close', () => { untrack(); ureq.destroy(); if (usock) usock.destroy(); });
+    ureq.setTimeout(30000, () => ureq.destroy());
+    ureq.on('error', () => { if (!usock) refuse(502, 'matrix_unreachable'); else socket.destroy(); });
+    ureq.on('response', ures => { socket.write(`HTTP/1.1 ${ures.statusCode} ${ures.statusMessage}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); ures.resume(); socket.end(); });
+    ureq.on('upgrade', (ures, upstream, upstreamHead) => {
+      usock = upstream;
+      ureq.setTimeout(0);
+      upstream.setTimeout(0);
+      upstream.on('error', () => socket.destroy());
+      let text = 'HTTP/1.1 101 Switching Protocols\r\n';
+      for (let i = 0; i < ures.rawHeaders.length; i += 2) {
+        const n = ures.rawHeaders[i].toLowerCase();
+        if (n.startsWith('x-matrix') || n.startsWith('x-vc-')) continue;
+        text += `${ures.rawHeaders[i]}: ${ures.rawHeaders[i + 1]}\r\n`;
+      }
+      socket.write(`${text}\r\n`);
+      if (upstreamHead && upstreamHead.length) socket.write(upstreamHead);
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+      upstream.on('close', () => socket.destroy());
+    });
+    ureq.end();
+    return undefined;
+  });
+
+  server.on('clientError', (err, socket) => {
+    if (socket.writable) socket.end(`HTTP/1.1 ${err && err.code === 'HPE_HEADER_OVERFLOW' ? '431 Request Header Fields Too Large' : '400 Bad Request'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    else socket.destroy();
+  });
+
+  return new Promise(resolve => {
+    let finished = false;
+    const fail = msg => { if (finished) return; finished = true; process.stderr.write(`${msg}\n`); try { server.close(); } catch { /* not listening */ } resolve(1); };
+    server.once('error', e => fail(`cannot listen on ::1:${wantPort || 'any'}: ${e.code || e.message}${wantPort ? ' (the saved/requested port is in use: free it or pass --port; the shell origin is never changed silently)' : ''}`));
+    server.listen({ port: wantPort, host: '::1' }, () => {
+      port = server.address().port;
+      // Also accept IPv4 connections (Chrome resolves *.localhost to 127.0.0.1 on some versions).
+      // The TCP proxy forwards IPv4 connections to the IPv6 HTTP server transparently. Ready is only
+      // reported once BOTH listeners are bound: a failed IPv4 bind is a failed start, not a log line.
+      const proxy4 = net.createServer(s => {
+        const u = net.connect(port, '::1');
+        s.pipe(u); u.pipe(s);
+        s.on('error', () => u.destroy());
+        u.on('error', () => s.destroy());
+      });
+      proxy4.on('error', e => { if (!finished) { try { proxy4.close(); } catch { /* not listening */ } fail(`cannot listen on 127.0.0.1:${port}: ${e.code || e.message}`); } else process.stderr.write(`ipv4-proxy: ${e.code || e.message}\n`); });
+      proxy4.listen({ port, host: '127.0.0.1' }, () => {
+        if (finished) return;
+        finished = true;
+        // The chosen port is persisted (secret-safe write, 0600) so a restart advertises the same origin.
+        if (cfg.port !== port) { cfg.port = port; try { writeSecret(cfgFile, `${JSON.stringify(cfg, null, 2)}\n`); } catch (e) { process.stderr.write(`warning: could not persist the helper port: ${e.message}\n`); } }
+        const pidFile = `${cfgFile}.pid`;
+        fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
+        const info = { shellUrl: `${shellOrigin()}/`, shellOrigin: shellOrigin(), port, pid: process.pid, profile: { id: '<client-id>', shellOrigin: shellOrigin() } };
+        process.stdout.write(`${JSON.stringify(info)}\n`);
+        process.stderr.write(`companion helper ready at ${shellOrigin()}\nMATRIX_COMPANION_CLIENTS entry: ${JSON.stringify({ '<client-id>': shellOrigin() })}\n`);
+        const stop = () => {
+          try { fs.unlinkSync(pidFile); } catch { /* gone */ }
+          placement.shutdown().catch(() => {});
+          for (const l of [...active.keys()]) closeActive(l);
+          proxy4.close();
+          server.close(() => process.exit(0));
+          server.closeAllConnections();
+          setTimeout(() => process.exit(0), 1500).unref();
+        };
+        process.once('SIGTERM', stop);
+        process.once('SIGINT', stop);
+        process.once('SIGHUP', stop);
+      });
+    });
+  });
+}
+
+function status(args) {
+  const file = path.resolve(need(args, 'config'));
+  let cfg = null;
+  try { cfg = readConfig(file); } catch { /* not paired */ }
+  let running = false; let pid = null;
+  try { pid = Number(fs.readFileSync(`${file}.pid`, 'utf8')); process.kill(pid, 0); running = true; } catch { running = false; }
+  const out = { paired: !!cfg, endpoint: cfg ? cfg.endpoint : null, capabilityId: cfg ? cfg.capabilityId || null : null, running, pid: running ? pid : null, endpointPolicy: cfg ? check(cfg.endpoint, { allowLoopback: !!cfg.allowLoopback }).kind : null,
+    shellOrigin: cfg && cfg.shellId && Number.isInteger(cfg.port) ? `http://vc-shell-${cfg.shellId}.localhost:${cfg.port}` : null };
+  process.stdout.write(has(args, 'json') ? `${JSON.stringify(out)}\n` : `${out.paired ? 'paired' : 'not paired'}; ${running ? `running (pid ${pid})` : 'stopped'}\n`);
+  return 0;
+}
+
+async function stop(args) {
+  const file = path.resolve(need(args, 'config'));
+  let pid = null;
+  try { pid = Number(fs.readFileSync(`${file}.pid`, 'utf8')); } catch { process.stdout.write('not running\n'); return 0; }
+  try { process.kill(pid, 'SIGTERM'); } catch { try { fs.unlinkSync(`${file}.pid`); } catch { /* gone */ } process.stdout.write('not running\n'); return 0; }
+  for (let i = 0; i < 50; i += 1) {
+    await new Promise(r => setTimeout(r, 100));
+    try { process.kill(pid, 0); } catch { process.stdout.write('stopped\n'); return 0; }
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+  process.stdout.write('stopped\n');
+  return 0;
+}
+
+(async () => {
+  const [cmd, ...args] = process.argv.slice(2);
+  const table = { pair, 'check-endpoint': checkEndpoint, start: startHelper, status, stop };
+  if (!table[cmd]) { process.stderr.write('usage: matrix-companion pair|check-endpoint|start|status|stop (see the header of this file)\n'); return 2; }
+  return table[cmd](args);
+})().then(code => { if (code !== undefined && !(process.argv[2] === 'start' && code === 0)) process.exit(code); }, e => { process.stderr.write(`matrix-companion: ${e.message}\n`); process.exit(1); });

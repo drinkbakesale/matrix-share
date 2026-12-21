@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+// visual-register - generic producer for the visual registry (any agent or tool, no matrix-open).
+//
+//   visual-register --incarnation <si_...> (--file <abs path> | --url <http(s) url>)
+//                   [--event-id <id>] [--source export|open|write|detached|hint|manual]
+//                   [--pid <n> --birth <pid@epochSeconds>]   (explicit detached runtime)
+//                   [--title <text>] [--visibility project|session] [--hint]
+//                   [--token-file <path>] [--port 7778]
+//
+// Sends one structured registration to POST /api/visual/v1/outputs with the producer token
+// (default $MATRIX_HOME/visual/producer-token; create it with `visual-pair producer`). Matrix
+// validates the live binding, scope and content; this tool never fetches or opens anything.
+// Local runtimes must be given as numeric loopback (http://127.0.0.1:<port>/path).
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+
+const HOME = process.env.MATRIX_HOME || path.join(os.homedir(), '.matrix');
+
+function flag(args, name) {
+  const i = args.indexOf(`--${name}`);
+  return i === -1 ? undefined : args[i + 1];
+}
+
+function main(args) {
+  const token = fs.readFileSync(flag(args, 'token-file') || path.join(HOME, 'visual', 'producer-token'), 'utf8').trim();
+  const file = flag(args, 'file');
+  const url = flag(args, 'url');
+  if (!flag(args, 'incarnation') || (!file === !url)) throw new Error('need --incarnation and exactly one of --file / --url');
+  const body = {
+    binding: { incarnation: flag(args, 'incarnation') },
+    event: { id: flag(args, 'event-id') || `cli-${crypto.randomBytes(10).toString('hex')}`, source: flag(args, 'source') || (args.includes('--hint') ? 'hint' : 'export') },
+    locator: file ? { type: 'file', path: path.resolve(file) } : { type: 'url', url },
+  };
+  if (flag(args, 'title')) body.title = flag(args, 'title');
+  if (flag(args, 'visibility')) body.visibility = flag(args, 'visibility');
+  if (args.includes('--hint')) body.strength = 'hint';
+  if (flag(args, 'pid')) body.runtime = { pid: Number(flag(args, 'pid')), birth: flag(args, 'birth') };
+  const data = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: Number(flag(args, 'port') || process.env.MATRIX_PORT || 7778),
+      path: '/api/visual/v1/outputs', method: 'POST', timeout: 5000,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), Authorization: `Bearer ${token}` } }, (res) => {
+      let out = '';
+      res.on('data', d => { out += d; });
+      res.on('end', () => { process.stdout.write(`${res.statusCode} ${out}\n`); resolve(res.statusCode >= 200 && res.statusCode < 300 ? 0 : 1); });
+    });
+    req.on('timeout', () => req.destroy(new Error('Matrix did not answer')));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+Promise.resolve().then(() => main(process.argv.slice(2))).then(code => process.exit(code), (err) => {
+  process.stderr.write(`visual-register: ${err.message}\n`);
+  process.exit(2);
+});

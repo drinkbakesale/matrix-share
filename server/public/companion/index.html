@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Matrix companion</title>
+  <link rel="stylesheet" href="companion.css">
+</head>
+<body>
+  <div id="companion" data-state="loading">
+    <header id="session-heading">
+      <span class="heading-label">Session</span>
+      <strong id="session-name"></strong>
+      <span class="heading-sep" aria-hidden="true">/</span>
+      <span class="heading-label">Project</span>
+      <span id="project-name"></span>
+    </header>
+    <div id="banner" data-kind="" hidden role="status">
+      <span id="banner-text"></span>
+      <button type="button" data-action="retry">Retry</button>
+      <button type="button" data-action="repair" hidden>Repair</button>
+    </div>
+    <div id="placement" data-state="" role="status" hidden><span id="placement-text"></span></div>
+    <div id="tab-bar">
+      <div id="tab-strip" role="tablist" aria-label="Outputs for this session"></div>
+      <button id="overflow" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More tabs" hidden>&#8943;</button>
+    </div>
+    <div id="overflow-menu" role="menu" hidden></div>
+    <section id="browser-panel" aria-label="Browser pages for this session" hidden>
+      <h2>Browser pages</h2>
+      <ul id="browser-list"></ul>
+      <p id="browser-note" class="hint" role="status"></p>
+    </section>
+    <div id="actions" role="toolbar" aria-label="Output actions">
+      <button id="pin-session" type="button" title="Pin to this session">Pin to session</button>
+      <button id="pin-project" type="button" title="Pin for the whole project">Pin to project</button>
+      <button id="unpin" type="button" title="Remove the pin">Unpin</button>
+      <button id="full-size" type="button" title="View at full size">Full size</button>
+      <button id="open-external" type="button" title="Open the site in your browser">Open site</button>
+      <button id="forget" type="button" title="Forget this output">Forget</button>
+      <button id="reopen" type="button" title="Show tabs you closed">Reopen closed</button>
+      <button id="project-outputs" type="button" aria-expanded="false" title="Files found in this project">Project outputs</button>
+      <span id="render-state" data-state="idle" role="status"></span>
+    </div>
+    <div id="project-panel" hidden>
+      <h2>Project outputs</h2>
+      <p class="hint">Found in this project. They are not tied to this session until you open them. Open and Show in Finder act on the Matrix host.</p>
+      <p id="discovery-note" class="hint" role="status" hidden></p>
+      <h3 id="gallery-heading">Thumbnails</h3>
+      <div id="project-gallery" role="list" aria-labelledby="gallery-heading"></div>
+      <h3 id="list-heading">List</h3>
+      <ul id="project-list" aria-labelledby="list-heading"></ul>
+      <ul id="candidate-list"></ul>
+    </div>
+    <main id="content" role="tabpanel" aria-label="Output preview">
+      <iframe id="preview" title="Output preview" src="about:blank"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerpolicy="no-referrer"></iframe>
+      <div id="empty-state" hidden>
+        <p id="empty-text">Nothing to show for this session yet.</p>
+        <p class="hint">Files this session writes and web apps it starts appear here as tabs.</p>
+      </div>
+      <div id="external-note" hidden>
+        <strong id="external-title"></strong>
+        <p id="external-explain">This is a deployed site. It is opened in your browser, not shown here, and Matrix cannot tell whether it displayed.</p>
+        <code id="external-url"></code>
+        <button id="embed-place" type="button" hidden>Show in controlled browser tab</button>
+        <span id="embed-msg" role="status"></span>
+      </div>
+    </main>
+  </div>
+  <script src="placement.js"></script>
+  <script src="companion.js"></script>
+</body>
+</html>

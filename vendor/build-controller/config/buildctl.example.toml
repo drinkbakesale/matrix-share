@@ -1,0 +1,131 @@
+# buildctl configuration. Copy to ~/.config/agent-build-controller/config.toml (or pass --config).
+state_root = "~/.local/state/agent-build-controller"
+policy_file = "policy.json"            # relative to this file; start from config/policy.default.json
+provider_mode = "live"                 # "fake" runs scripted adapters only (offline suite)
+
+# Astra: the required architect and escalation reviewer (Codex model slug). Never substituted.
+# "gpt-6-astra" was read from the local Codex models cache on 2026-09-14; confirm with
+# `buildctl doctor --live-smoke` for your account.
+astra_model = "gpt-6-astra"
+
+[roles.routine_reviewer]
+# REQUIRED: a cheaper GPT model available to YOUR Codex account. The controller does not choose one.
+model = ""
+
+[roles.builder]
+# REQUIRED: the Claude Code model for the builder (the value you would pass to `claude --model`).
+model = ""
+
+[roles.recovery_operator]
+# REQUIRED: Terra, the recovery operator. Diagnoses operational faults and proposes authorized runbooks only.
+model = "gpt-5.6-terra"
+
+[codex]
+executable = "codex"
+extra_args = []
+forbid_api_key_env = true              # refuse to launch if CODEX_API_KEY would switch billing path
+
+[claude]
+executable = "claude"
+extra_args = []
+permission_mode = "acceptEdits"        # bypassPermissions is rejected by the controller
+forbid_api_key_env = true              # refuse to launch if ANTHROPIC_API_KEY would switch billing path
+# allowed_tools = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(python -m pytest:*)"]
+
+[worker]
+lease_seconds = 60
+heartbeat_seconds = 15
+idle_max_seconds = 3600
+
+[limits]
+format_retries = 1
+provider_retries = 1
+call_timeout_seconds = 5400
+
+[resources]
+# Host thresholds for heavy stages (BUILDING, VERIFYING); see src/buildctl/resources.py.
+min_free_bytes = 10737418240           # below this free disk (or the memory floor) heavy work is admitted one at a time
+min_free_memory_percent = 10
+max_heavy_under_pressure = 1
+critical_free_bytes = 1073741824       # below this, or with an unwritable temp dir, a heavy stage goes to recovery
+
+# Shadow decision experiment (observe only; off unless enabled). Small local decision models answer the controller's
+# bounded decisions in parallel and are logged, never obeyed. See docs/SHADOW_DECISIONS.md.
+# [shadow]
+# enabled = true
+# worker = "external"                  # run `buildctl shadow worker`; or "thread" (one daemon thread per provider)
+# nodes = ["review_recommendation", "failure_classification", "recovery_escalation", "recovery_resume_stage", "model_routing",
+#          "cc_tool_category", "cc_continue_vs_stop"]   # list the Claude Code nodes too when nodes is explicit
+#
+# brief_max_tokens = 3000             # per-decision brief budget (UTF-8 bytes); over it is a recorded gap, never a cut
+#
+# Every provider declares the largest complete request it admits (max_input_tokens), counted as UTF-8 bytes of the
+# whole request body plus server_overhead_tokens (default 256). Defaults when omitted: strands 4096, kev 65536.
+# A request over the limit is never sent (gap `over_provider_limit`). `live` (default: true for loopback, false for
+# remote) decides whether live captures call the provider; offline-only providers are used by `shadow bakeoff`.
+#
+# [shadow.providers.kev4b]
+# kind = "kev"
+# endpoint = "http://127.0.0.1:8008/v1/systemone"   # loopback (a local sidecar or a tunnel to the pod)
+# model = "jaredpalmer/kev-4b"
+# revision = "<exact weights commit>"  # immutable; main/latest are rejected
+# runtime = "mlx"
+# precision = "bf16"
+# max_input_tokens = 65536             # Kev refuses longer states (kev/model.py SERVE_MAX_STATE)
+#
+# [shadow.providers.strands2b]
+# kind = "strands"
+# endpoint = "http://127.0.0.1:8000/v1/systemone"
+# model = "StrandsAgents/strands-decider-2B-hobson-v19"
+# revision = "<exact weights commit>"
+# max_input_tokens = 4096              # trained window (hobson_config.json max_length); longer input is squeezed
+#
+# Bake-off templates (offline-only unless live = true). Fill in the exact release revision and the context size the
+# release documents; none is assumed here. Larger models are served on the RunPod pod (leased through podq) and
+# reached through an operator-established loopback tunnel; buildctl never launches a model.
+# [shadow.providers.strands_v1_2b]
+# kind = "strands"
+# endpoint = "http://127.0.0.1:18101/v1/systemone"
+# model = "StrandsAgents/strands-decider-2B-qwen3.5-v1-2610"
+# revision = "<exact weights commit>"
+# max_input_tokens = 4096              # replace with the release's documented window
+# live = false
+#
+# [shadow.providers.strands_v1_12b]
+# kind = "strands"
+# endpoint = "http://127.0.0.1:18102/v1/systemone"   # pod tunnel
+# model = "<Strands Decider v1 Gemma 4 12B model id>"
+# revision = "<exact weights commit>"
+# max_input_tokens = 4096              # replace with the release's documented window
+# live = false
+#
+# [shadow.providers.strands_v1_26b]
+# kind = "strands"
+# endpoint = "http://127.0.0.1:18103/v1/systemone"   # pod tunnel
+# model = "<Strands Decider v1 Gemma 4 26B-A4B model id>"
+# revision = "<exact weights commit>"
+# max_input_tokens = 4096              # replace with the release's documented window
+# live = false
+#
+# [shadow.providers.kev9b]
+# kind = "kev"
+# endpoint = "http://127.0.0.1:18104/v1/systemone"   # pod tunnel
+# model = "jaredpalmer/kev-9b"
+# revision = "<exact weights commit>"
+# max_input_tokens = 65536
+# live = false
+#
+# [shadow.providers.jev]
+# kind = "jev"                         # TypeSafe's hosted Jev over the same /v1/systemone contract
+# endpoint = "https://<TypeSafe System One endpoint>/v1/systemone"   # HTTPS only; no credentials or query in the URL
+# model = "<Jev model id>"
+# revision = "<model version the service reports>"
+# auth_env = "TYPESAFE_API_KEY"        # the NAME of the variable, never its value
+# max_input_tokens = <required: the documented limit>
+# live = false                         # remote providers are offline-only by default
+#
+# [shadow.claude_code]                 # Claude Code hook capture (`buildctl shadow hook`); see docs/SHADOW_DECISIONS.md §13
+# enabled = false
+# sample_every = 10                    # a tool call is captured iff sha256(tool_use_id) % sample_every == 0; every Stop
+# max_state_tokens = 16000             # <= 60000, enforced as UTF-8 bytes (conservative)
+# max_turns = 40

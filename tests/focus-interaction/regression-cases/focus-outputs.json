@@ -1,0 +1,46 @@
+[
+  {
+    "id": "FocusOutputs::metadata",
+    "expected": "Create known HTML/image/PDF files in a temp approved root; observe through both register and collector. Public fileCreatedAt/fileModifiedAt equal real fs birthtime/mtime (null for unavailable birthtime), never firstObserved or ctime. Touch without changing bytes: same output ID/contentRevision, updated modification date on next projection. Load an old record lacking stat birthtime: no crash or fake date; next inspection backfills even with unchanged size/mtime. Non-file outputs have no invented file dates."
+  },
+  {
+    "id": "FocusOutputs::gallery",
+    "expected": "Drive shipped companion with valid image (distinct colored quadrants), one-page PDF (known visible title), and HTML (known visible title/block), plus long/unsafe-looking names. Each file appears in gallery AND list with matching ID and labelled creation/modification date/time. Real previews show fixture content for all three types; merely displaying an icon fails. Screenshot at 1280x800 and 600x700, inspect DOM for full accessible names, date timezone, keyboard actions, wrapping/no inaccessible controls. Open here adds only the chosen tab; close/reopen remains functional."
+  },
+  {
+    "id": "FocusOutputs::thumbnail_isolation",
+    "expected": "Malicious HTML/SVG fixtures attempt script writes, top navigation, form submission, external image/network loads and local shell API requests. No execution, navigation, external fetch or shell mutation occurs. A missing/corrupt/timed-out preview produces a labelled fallback while other outputs remain usable. Offscreen inventory of 100 files starts no more than four simultaneous loads and lazy loads as scrolled. Thumbnail activity does not change lastViewed/acknowledgements or selected preview. Switch sessions while load is delayed: no prior thumbnail appears."
+  },
+  {
+    "id": "FocusOutputs::host_actions",
+    "expected": "Through real helper local route and Matrix route, click Open then Show in Finder on a permitted available file whose absolute name contains spaces, apostrophe, semicolon and dollar characters. Fake native executor records exactly one fixed /usr/bin/open argument-array invocation for each action, canonical path intact, reveal includes -R, shell disabled; helper itself executes none. No command before click. Busy double-click invokes once. UI indicates Matrix host. Successful response says request accepted, never asserts rendered/window observed."
+  },
+  {
+    "id": "FocusOutputs::action_authority",
+    "expected": "Table-drive missing/revoked/read-only/produce-only credentials, wrong project, another session private output, stale incarnation, stale revision, forgotten output, candidate, URL/runtime, deleted file, symlink replaced to outside root, extra path/url/command fields, invalid action, untrusted Origin and helper wrong Host/missing local cookie/header. Every request is refused with non-2xx typed error and ZERO native calls; valid positive control still succeeds. Revalidate delayed requests after scope or session changes before executing."
+  },
+  {
+    "id": "FocusOutputs::action_failures",
+    "expected": "Fake native executor returns nonzero, timeout and unsupported-platform error. Each produces typed failure and visible per-output feedback, no false success/no automatic retry. Stale/deleted file reports refresh/missing state. Switch session while response is delayed: no old success/error attached to new session."
+  },
+  {
+    "id": "FocusOutputs::discovery",
+    "expected": "Inject health healthy and ok: no discovery warning. Partial with entry_budget/time_budget/inspect_budget/recheck_budget/in_progress only: no global degraded banner, quiet progress disclosure, preserved tabs. Partial depth_limited/oversized_file: quiet truthful coverage-limit disclosure, no complete-coverage claim. Test zero and nonzero completedPasses and advancing lastSuccessAt without assuming full pass. Degraded listener_probe:probe_missing, unreadable_directory, mixed budget+failure, missing health, unknown state and unknown partial reason: visible warning. Recovery clears warning. Offline/auth errors retain dedicated messages."
+  },
+  {
+    "id": "FocusOutputs::artifact_capture",
+    "expected": "Invoke the installed dispatcher from isolated configured socket with successful PostToolUse Artifact fixtures: response {url,title}, {artifact:{url,title}}, and content:[{type:\"text\",text:JSON.stringify({url,title})}]. Use https://claude.ai/public/artifacts/demo-123 and https://claude.ai/artifacts/demo-456. Capture resulting URL export with pane evidence and session visibility through real ingestion; publishing session gets one titled external tab, other same-project session gets no private entry. Replay same event does not duplicate. Subsequent new publish of same URL updates title; forgotten same revision stays forgotten. No requests leave loopback."
+  },
+  {
+    "id": "FocusOutputs::artifact_negatives",
+    "expected": "Test PreToolUse, PostToolUseFailure, explicit error/is_error/success:false even with URL, absent response, URL only in tool_input, no published URL/draft ID, unrelated tool, javascript/file/http URLs, claude.ai.evil host, userinfo/credential query, non-artifact Claude page, conflicting two structured URLs, stale pane incarnation and ambiguous/unmapped socket. None yields a launchable artifact or leaks to another instance; hook exits 0 with empty stdout. Existing successful Write/Edit HTML capture still works."
+  },
+  {
+    "id": "FocusOutputs::artifact_open",
+    "expected": "Real companion shows artifact title and Open artifact action with external/sign-in explanation. Selecting it makes no iframe navigation or external network request. Explicit click opens exactly the validated URL with noopener/noreferrer; acknowledgement is external_launch, never rendered. Host Finder actions are absent for URL artifacts. Escape title text literally; it must not create DOM markup."
+  },
+  {
+    "id": "FocusOutputs::setup_compatibility",
+    "expected": "Run setup install twice against temp settings/dispatch map and a loopback fixture pairing endpoint, then uninstall. Exactly one visual PostToolUse dispatcher matcher includes old file tools and Artifact; unrelated hooks and instance mappings survive. No production config read/write. Old catalog records render with unavailable dates; file preview, pins/closed tabs and other-session association rules remain intact. Document supported Artifact formats, reload requirement, host action location and deferred scratchpad preview."
+  }
+]
